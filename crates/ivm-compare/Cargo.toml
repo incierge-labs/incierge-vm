@@ -1,0 +1,29 @@
+[package]
+name = "ivm-compare"
+description = "Compares four systems that run agents, under the same supervisor and with the same work, budgets and faults"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ivm-compare"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+ivm-attest = { path = "../ivm-attest" }
+ivm-devices = { path = "../ivm-devices" }
+ivm-driver = { path = "../ivm-driver" }
+ivm-guest-kernel = { path = "../ivm-guest-kernel" }
+ivm-lifecycle = { path = "../ivm-lifecycle" }
+ivm-proto = { path = "../ivm-proto" }
+ivm-server = { path = "../ivm-server" }
+ivm-supervisor = { path = "../ivm-supervisor" }
+ivm-vmm = { path = "../ivm-vmm" }
+libc.workspace = true
+rmp-serde = "1.3"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,17 @@
+/target/
+/.build/
+*.img
+*.qcow2
+*.raw
+*.sock
+.DS_Store
+/state/autoloop_*
+/crates/ivm-guest-kernel/target/
+/crates/ivm-guest-user/target/
+/crates/ivm-linux-init/target/
+config/literals.json
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+__pycache__/
+*.pyc

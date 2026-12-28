@@ -1,0 +1,4 @@
+module EnclaveBridgeC {
+    header "enclave_bridge.h"
+    export *
+}

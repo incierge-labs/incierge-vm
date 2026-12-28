@@ -1,0 +1,10 @@
+# Narrow allowlist for deterministic public-key-only PQC test vectors (all default Gitleaks rules remain active).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Deterministic public-key-only PQC test vectors"
+regexTarget = "line"
+regexes = [
+  '"no_private_keys":true,"vectors":',
+]

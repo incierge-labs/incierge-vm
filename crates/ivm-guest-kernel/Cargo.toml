@@ -1,0 +1,35 @@
+[package]
+name = "ivm-guest-kernel"
+description = "Lv.5-B freestanding ARM64 guest kernels: the monitor and verifier, and the guest OS"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Incierge Open Source Authors"]
+repository = "https://github.com/incierge-labs/incierge-vm"
+publish = false
+
+# What does not touch hardware, so that the tests of the workspace can use it, too.
+[lib]
+name = "ivm_guest_core"
+path = "src/core/lib.rs"
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "ivm-guest-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "ivm-guest-os"
+path = "src/os/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

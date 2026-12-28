@@ -1,0 +1,4 @@
+module VZBridgeC {
+    header "vz_bridge.h"
+    export *
+}

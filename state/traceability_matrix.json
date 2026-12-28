@@ -1,0 +1,1956 @@
+{
+  "schema": "incierge-vm.traceability.v1",
+  "requirements": [
+    {
+      "id": "S01",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "自動起動、認証、API、目的と制約の登録・変更・取消、定期実行、イベント通知を実装する。",
+      "statement_sha256": "45b8010aa97cbbf86e4df8ba689de4bf807a40ee53628243028d647758f1b153",
+      "implementation": [
+        {
+          "file": "crates/ivm-server/src/peer.rs",
+          "symbol": "identify"
+        },
+        {
+          "file": "crates/ivm-server/src/upgrade.rs",
+          "symbol": "launchd_plist"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/tasks.rs",
+          "symbol": "Engine::put_schedule"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/tasks.rs",
+          "symbol": "Engine::cancel_task"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "schedules_and_deadlines_take_effect_by_themselves"
+        },
+        {
+          "file": "crates/ivm-server/tests/daemon.rs",
+          "symbol": "the_program_describes_itself_and_how_to_keep_it_running"
+        },
+        {
+          "file": "crates/ivm-server/src/peer.rs",
+          "symbol": "peers_are_who_the_kernel_says_they_are"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-server/tests/daemon.rs",
+          "symbol": "other_processes_cannot_pass_for_an_agent_without_its_token"
+        },
+        {
+          "file": "crates/ivm-server/src/peer.rs",
+          "symbol": "other_users_and_unidentified_peers_are_not_admitted"
+        }
+      ]
+    },
+    {
+      "id": "S02",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "作業・判断・証跡を永続化し、進行中・待機中・検証中・保留・終了の区別と理由を外部から確認できる。",
+      "statement_sha256": "65727362a7c25de00bd85f51745c169aacc7487bb29d3ebe52678b05d3fbd6cd",
+      "implementation": [
+        {
+          "file": "crates/ivm-server/src/spine.rs",
+          "symbol": "Spine::transact"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/views.rs",
+          "symbol": "Engine::status"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-server/src/spine/tests.rs",
+          "symbol": "state_survives_reopening_and_the_index_agrees"
+        },
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "outcomes_survive_a_restart_of_the_daemon"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-server/src/spine/tests.rs",
+          "symbol": "any_alteration_of_the_log_is_unmeasurable"
+        },
+        {
+          "file": "crates/ivm-server/src/spine/tests.rs",
+          "symbol": "failed_transactions_leave_no_trace"
+        }
+      ]
+    },
+    {
+      "id": "S03",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "優先順位、モデル切替、費用・トークン・資源の上限を強制。並行実行では消費見込みを先に予約し、残額不足なら開始しない。",
+      "statement_sha256": "8a626d18f66b32fe83d6162c68f0a4231c089d948e1cccc98bda44c3d3fc5d58",
+      "implementation": [
+        {
+          "file": "crates/ivm-server/src/engine/tasks.rs",
+          "symbol": "Engine::claim_task"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/tasks.rs",
+          "symbol": "Engine::reserve_tokens"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/tasks.rs",
+          "symbol": "Engine::switch_model"
+        },
+        {
+          "file": "crates/ivm-proto/src/ledger.rs",
+          "symbol": "WagLedger::allocate_child"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "tasks_are_claimed_by_priority_within_budgets_and_attempts"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "budgets_are_reserved_before_a_job_starts_and_never_exceeded"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "a_full_token_window_cannot_wrap_or_be_reconfigured_with_invalid_limits"
+        },
+        {
+          "file": "crates/ivm-proto/src/ledger/tests.rs",
+          "symbol": "concurrent_processes_cannot_overspend"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "rights_and_budgets_that_are_gone_permit_nothing"
+        }
+      ]
+    },
+    {
+      "id": "S04",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "自動復旧の回数と期限を定める。上限到達時に安全に保留し、判断が必要な理由と選択肢を人間に返す。",
+      "statement_sha256": "0a720c511064814753c92d282903ae27f4607cb21f1cdb96716e82da40b5f760",
+      "implementation": [
+        {
+          "file": "crates/ivm-server/src/engine/recovery.rs",
+          "symbol": "Engine::start"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/tasks.rs",
+          "symbol": "Engine::resolve_task"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "the_operator_decides_what_no_service_can_tell"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_response_that_is_lost_is_looked_up_and_what_nobody_knows_is_held"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_job_is_tried_again_after_a_crash_but_not_forever"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "tasks_that_cannot_be_done_are_held_with_what_is_known"
+        }
+      ]
+    },
+    {
+      "id": "S05",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "外部停止を全VMへ伝える。管理系の再起動や古いSnapshotからの復元でも、明示的な再許可まで停止を維持する。",
+      "statement_sha256": "79622702adcdfd7dd26ab0023f498e0b936460bae4e55cd8e986db7abd668ce5",
+      "implementation": [
+        {
+          "file": "crates/ivm-server/src/engine.rs",
+          "symbol": "Engine::engage_kill_switch"
+        },
+        {
+          "file": "crates/ivm-server/src/vmm_backend.rs",
+          "symbol": "VmmBackend::set_halted"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-server/tests/daemon.rs",
+          "symbol": "the_operator_has_the_daemon_run_jobs_which_obey_the_kill_switch"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "kill_switch_stops_everything_and_only_the_operator_releases_it"
+        },
+        {
+          "file": "crates/ivm-server/tests/vmm_backend.rs",
+          "symbol": "kill_switch_interrupts_a_guest_that_does_not_cooperate"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "what_was_stopped_stays_so_whatever_is_restored"
+        }
+      ]
+    },
+    {
+      "id": "S06",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "バージョン更新・更新失敗・バックアップ復旧・ホスト喪失を試験。復旧時間と復元可能な時点を記録する。",
+      "statement_sha256": "0b596b59b69828e317619dae769ab70f20ae3f41ce747e08bb28e11009b57b3c",
+      "implementation": [
+        {
+          "file": "crates/ivm-server/src/upgrade.rs",
+          "symbol": "prepare"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/recovery.rs",
+          "symbol": "Engine::backup"
+        },
+        {
+          "file": "crates/ivm-server/src/engine/recovery.rs",
+          "symbol": "restore"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-server/tests/daemon.rs",
+          "symbol": "an_upgrade_keeps_the_state_and_a_bad_one_changes_nothing"
+        },
+        {
+          "file": "crates/ivm-server/tests/daemon.rs",
+          "symbol": "backups_are_made_verified_and_restored_from_the_command_line"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-server/tests/engine.rs",
+          "symbol": "a_restored_backup_knows_what_it_does_not_know"
+        },
+        {
+          "file": "crates/ivm-server/src/spine/tests.rs",
+          "symbol": "internally_valid_foreign_backup_is_rejected_before_rotation"
+        }
+      ]
+    },
+    {
+      "id": "M01",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "必要数を算出してVMを生成・配置。Warm Poolからの割当、資源不足時の待機・拒否、優先順位を検証する。",
+      "statement_sha256": "c8872af6f938839ae1faa4350a5918f313722d287aa6d4f0ad25ef8437b1e497",
+      "implementation": [
+        {
+          "file": "crates/ivm-lifecycle/src/admission.rs",
+          "symbol": "admit"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/pool.rs",
+          "symbol": "WarmPool::take"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/routing.rs",
+          "symbol": "route"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "jobs_run_together_only_as_far_as_there_is_room"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "workers_of_the_pool_save_the_start_and_are_used_once"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-lifecycle/src/admission.rs",
+          "symbol": "exactly_what_is_there_can_be_promised_and_no_more"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "a_full_disk_or_memory_makes_nothing_come_true"
+        }
+      ]
+    },
+    {
+      "id": "M02",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "待機中のVMを退避し、CPUとRAMの回収量を実測。外部イベントで復元し、対応する別ホストへの移動も試験する。",
+      "statement_sha256": "d672b48881bee5463d99822ce30467ed86870151f4cdea3ae9114c8a0aee7e88",
+      "implementation": [
+        {
+          "file": "crates/ivm-lifecycle/src/drive.rs",
+          "symbol": "Run::suspend"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/drive.rs",
+          "symbol": "Run::restore"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/migration.rs",
+          "symbol": "Fleet::import"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_job_that_waits_uses_no_ram_and_goes_on_where_it_was"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_suspended_job_moves_to_another_host_and_runs_there_only"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_machine_does_not_run_on_a_host_with_another_kernel"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_kept_machine_does_not_run_in_less_ram_than_it_has"
+        }
+      ]
+    },
+    {
+      "id": "M03",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "同一入力から複数仮説を分岐し、独立した検証環境へ成果だけを渡す。失敗の記録を残して作業VMを破棄する。",
+      "statement_sha256": "63efd418c066a99ee1d6b72109c587672facdf0a1415d797bbc7157fc6f95ad1",
+      "implementation": [
+        {
+          "file": "crates/ivm-lifecycle/src/drive.rs",
+          "symbol": "Run::fork"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/drive.rs",
+          "symbol": "Run::verify"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "branches_share_the_ram_of_the_root_and_not_what_they_change"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/reuse.rs",
+          "symbol": "what_has_failed_before_helps_whoever_tries_next"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_job_is_done_verified_and_leaves_nothing_behind"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/reuse.rs",
+          "symbol": "canaries_find_wrong_results_and_end_their_use"
+        }
+      ]
+    },
+    {
+      "id": "M04",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "期限付きの実行権と単調増加する世代を管理。期限切れの旧VMから来た更新を、成果確定先でも拒否する。",
+      "statement_sha256": "2cf2dba181ba6f5853b52bac501c8e24ba2c177ca8fd0328054f1d79df497c28",
+      "implementation": [
+        {
+          "file": "crates/ivm-lifecycle/src/model.rs",
+          "symbol": "State::check"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/store.rs",
+          "symbol": "Sink::publish"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-lifecycle/src/model.rs",
+          "symbol": "only_the_current_root_can_get_a_result_accepted"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/store.rs",
+          "symbol": "a_job_has_one_result_whoever_tries_and_however_often"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_worker_that_hangs_loses_its_lease_and_whatever_it_does_later"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "a_bound_worker_checks_job_execution_epoch_and_deadline"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/store.rs",
+          "symbol": "results_of_an_epoch_that_has_passed_are_refused"
+        }
+      ]
+    },
+    {
+      "id": "M05",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "管理プロセス再起動後、台帳と実在VMを照合。孤立VM、重複割当、未回収のディスク・Snapshot・資格情報を処理する。",
+      "statement_sha256": "96d946491efba91764277f6de9d03b26f6f12a822f3619d1beae5079ea655bd3",
+      "implementation": [
+        {
+          "file": "crates/ivm-lifecycle/src/fleet.rs",
+          "symbol": "Shared::reconcile"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/journal.rs",
+          "symbol": "Journal::open"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-lifecycle/tests/decision.rs",
+          "symbol": "a_hundred_jobs_survive_a_manager_that_is_killed_in_the_middle_of_them"
+        },
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "there_is_one_manager_and_the_next_goes_on_with_what_is_there"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-lifecycle/tests/fleet.rs",
+          "symbol": "restart_requires_the_original_journal_and_committed_artifact"
+        },
+        {
+          "file": "crates/ivm-lifecycle/src/journal.rs",
+          "symbol": "a_torn_record_is_dropped_and_any_other_damage_is_unmeasurable"
+        }
+      ]
+    },
+    {
+      "id": "V01",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "ホストの仮想化APIを直接利用。vCPU、ゲストRAM、初期レジスタ、VM Exit、割り込み、MMIOを管理する。",
+      "statement_sha256": "a02a4cc73ddc9f09a039a936d8d0501badc7d5489a3fa606d3686f14acf1a574",
+      "implementation": [
+        {
+          "file": "crates/ivm-vmm/src/vcpu.rs",
+          "symbol": "Vcpu::run"
+        },
+        {
+          "file": "crates/ivm-vmm/src/vm.rs",
+          "symbol": "Vm::map_ram"
+        },
+        {
+          "file": "crates/ivm-vmm/src/exit.rs",
+          "symbol": "Exit"
+        },
+        {
+          "file": "crates/ivm-vmm/src/gic.rs",
+          "symbol": "Gic"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/hardware.rs",
+          "symbol": "guest_computes_and_reports_through_hvc_and_mmio_then_powers_off"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/isolation.rs",
+          "symbol": "the_guest_kernel_sleeps_until_its_timer_interrupts_it"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/endurance.rs",
+          "symbol": "ten_thousand_machines_are_created_and_destroyed"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/hardware.rs",
+          "symbol": "access_to_unmapped_memory_faults_before_taking_effect"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/isolation.rs",
+          "symbol": "interrupts_need_a_source_and_permission"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/endurance.rs",
+          "symbol": "a_single_leak_in_any_attempt_is_noticed"
+        }
+      ]
+    },
+    {
+      "id": "V02",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "QEMUに実行を委譲せず、自作VMMで独自Guestと比較用Linux Guestをそれぞれ起動する。対象CPU・ホストOS・対応機能を記録する。",
+      "statement_sha256": "9872aa89bafcce59b98a5b52fae34e1016360c41060e5c0b5c0932a7c3eff3c7",
+      "implementation": [
+        {
+          "file": "crates/ivm-vmm/src/linux.rs",
+          "symbol": "LinuxGuest"
+        },
+        {
+          "file": "crates/ivm-vmm/src/image.rs",
+          "symbol": "KernelImage::load"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/linux.rs",
+          "symbol": "the_same_vmm_boots_linux_and_the_guest_kernel"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/linux.rs",
+          "symbol": "what_is_no_bootable_kernel_is_refused"
+        }
+      ]
+    },
+    {
+      "id": "V03",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "VM間・ホスト間のメモリ境界を試験。実行時間、メモリ、I/Oを個別計測し、異常VMのみ停止できる。",
+      "statement_sha256": "f088b6f7603a21be0bcb7dc56753cab17de353acea5049beeeb7e4e56a3db5c7",
+      "implementation": [
+        {
+          "file": "crates/ivm-vmm/src/schedule.rs",
+          "symbol": "run_siblings"
+        },
+        {
+          "file": "crates/ivm-vmm/src/usage.rs",
+          "symbol": "Usage"
+        },
+        {
+          "file": "crates/ivm-vmm/src/checkpoint.rs",
+          "symbol": "ChildVm::terminate"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/isolation.rs",
+          "symbol": "cpu_time_ram_and_files_are_measured_for_each_machine"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/isolation.rs",
+          "symbol": "every_access_is_on_the_account_of_the_machine_that_made_it"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/isolation.rs",
+          "symbol": "only_the_machines_that_fail_are_stopped"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/branching.rs",
+          "symbol": "branches_that_take_turns_do_not_see_each_other"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "agents_that_crash_or_loop_disturb_nobody"
+        }
+      ]
+    },
+    {
+      "id": "V04",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "vCPU・RAM・デバイス・ディスクを整合する時点で保存する。未完了I/Oの扱いを定義し、破損・非互換イメージからの復元を拒否する。",
+      "statement_sha256": "9f099891f859325f694f7e682dc245bf413fe0d887811028c1b48d724f8b9780",
+      "implementation": [
+        {
+          "file": "crates/ivm-vmm/src/file.rs",
+          "symbol": "VmCheckpoint::save"
+        },
+        {
+          "file": "crates/ivm-vmm/src/file.rs",
+          "symbol": "CheckpointFile::load"
+        },
+        {
+          "file": "crates/ivm-supervisor/src/work.rs",
+          "symbol": "Core::load_verified"
+        },
+        {
+          "file": "crates/ivm-supervisor/src/supervisor.rs",
+          "symbol": "Core::earlier"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/generation.rs",
+          "symbol": "decision_test_work_continues_equally_after_saving_and_after_restoring"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/endurance.rs",
+          "symbol": "a_thousand_snapshots_are_saved_and_restored"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_worker_whose_checkpoint_is_damaged_goes_on_from_the_one_before"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/persist.rs",
+          "symbol": "files_that_were_changed_are_refused"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_damaged_checkpoint_is_not_replaced_by_one_of_another_worker_or_purpose"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "damaged_snapshots_are_refused_and_another_one_is_used"
+        }
+      ]
+    },
+    {
+      "id": "V05",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "同じSnapshotから2台以上を分岐。Copy-on-Writeで差分を分離し、片方の書き込み・破棄が他方を変更しない。",
+      "statement_sha256": "3c3b9cea3c212151210dfe076bbab7d4a81edd1ee2209e1a3fc5315094fa503c",
+      "implementation": [
+        {
+          "file": "crates/ivm-vmm/src/checkpoint.rs",
+          "symbol": "VmCheckpoint::vm_fork"
+        },
+        {
+          "file": "crates/ivm-vmm/src/vm.rs",
+          "symbol": "Ram::snapshot"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/branching.rs",
+          "symbol": "three_branches_diverge_then_corruption_is_rewound_and_replayed"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/linux.rs",
+          "symbol": "branches_of_linux_are_independent_and_know_that_they_are_copies"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/branching.rs",
+          "symbol": "live_writes_do_not_reach_a_checkpoint"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/branching.rs",
+          "symbol": "address_translations_do_not_leak_between_branches"
+        }
+      ]
+    },
+    {
+      "id": "V06",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "復元後の時計、乱数、接続、資格情報、実行世代を再初期化または再照合。旧VMと新VMが同じ更新権限を持たない。",
+      "statement_sha256": "39672972228dcc7cad44760600fb23a57051b75e683ef26103727827801ecf68",
+      "implementation": [
+        {
+          "file": "crates/ivm-vmm/src/machine.rs",
+          "symbol": "Machine::announcement"
+        },
+        {
+          "file": "crates/ivm-vmm/src/mandate.rs",
+          "symbol": "epoch_after"
+        },
+        {
+          "file": "crates/ivm-vmm/src/mandate.rs",
+          "symbol": "Mandate::take"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/generation.rs",
+          "symbol": "the_first_instruction_of_every_copy_sees_a_new_generation"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/generation.rs",
+          "symbol": "rewinding_restores_neither_the_epoch_nor_the_random_numbers"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/generation.rs",
+          "symbol": "the_rights_of_a_vm_are_those_of_one_machine_at_a_time"
+        }
+      ]
+    },
+    {
+      "id": "D01",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "仮想ディスク、ネットワーク、コンソール、時計、乱数源、ホスト通信を実装。初期化・切断・再接続・復元を試験する。",
+      "statement_sha256": "47a68a428fce6ff943bacb2b22dc69d83d7d662558131916861095727b586efc",
+      "implementation": [
+        {
+          "file": "crates/ivm-devices/src/io/disk.rs",
+          "symbol": "Disk"
+        },
+        {
+          "file": "crates/ivm-devices/src/io/network.rs",
+          "symbol": "Network"
+        },
+        {
+          "file": "crates/ivm-devices/src/io.rs",
+          "symbol": "Clock"
+        },
+        {
+          "file": "crates/ivm-devices/src/io.rs",
+          "symbol": "Rng"
+        },
+        {
+          "file": "crates/ivm-devices/src/io.rs",
+          "symbol": "Console"
+        },
+        {
+          "file": "crates/ivm-devices/src/io.rs",
+          "symbol": "Ipc"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "every_device_answers_over_the_bus"
+        },
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "a_disk_keeps_its_contents_its_limits_and_its_snapshots"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "a_device_has_to_be_attached_again_after_a_disconnect_and_in_a_copy"
+        },
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "the_network_goes_only_where_the_host_and_the_grant_permit"
+        }
+      ]
+    },
+    {
+      "id": "D02",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "目的・正準状態の参照、権限・予算照会、証跡提出、検証要求、チェックポイント、完了要求を版付きの通信規約として定義。機能ごとに物理的なデバイスを分ける必要はない。",
+      "statement_sha256": "70421257df081ba05b01526241c7d0741a5fd6103ed421ad870cf69ac8242e46",
+      "implementation": [
+        {
+          "file": "crates/ivm-proto/src/bus.rs",
+          "symbol": "Function"
+        },
+        {
+          "file": "crates/ivm-proto/src/intent.rs",
+          "symbol": "IntentFrame"
+        },
+        {
+          "file": "crates/ivm-devices/src/gate/devices.rs",
+          "symbol": "GatePort"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-proto/src/bus.rs",
+          "symbol": "every_function_has_a_number_of_its_own_and_survives_the_wire"
+        },
+        {
+          "file": "crates/ivm-devices/src/gate/tests.rs",
+          "symbol": "machines_submit_and_commit_over_the_bus_within_their_rights"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-proto/src/bus.rs",
+          "symbol": "frames_that_contradict_themselves_are_refused"
+        },
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "unknown_versions_and_oversized_frames_are_refused_by_name"
+        }
+      ]
+    },
+    {
+      "id": "D03",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "長さ・アドレス範囲・世代・権限をホスト側で検査。不正形式、重複、順序逆転、過負荷でもホストと他VMの動作を保つ。",
+      "statement_sha256": "b98a416e967ee084179c28efbaeea2e8bf050adabe87547c306f6f1898e0d65f",
+      "implementation": [
+        {
+          "file": "crates/ivm-devices/src/bus.rs",
+          "symbol": "Bus::hypercall"
+        },
+        {
+          "file": "crates/ivm-devices/src/topology.rs",
+          "symbol": "VmRole"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "a_repeated_frame_has_one_effect_and_numbers_do_not_go_back"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "no_frame_however_malformed_does_harm_or_goes_unanswered"
+        },
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "frames_of_others_stale_ones_and_understated_ones_are_refused"
+        },
+        {
+          "file": "crates/ivm-devices/src/bus/tests.rs",
+          "symbol": "a_machine_that_asks_too_much_is_stopped_from_that"
+        }
+      ]
+    },
+    {
+      "id": "D04",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "Done Gateは作業ID、試行ID、世代、成果物識別子を受け付ける。検証対象を固定し、検証後に差し替えられた成果を採用しない。",
+      "statement_sha256": "05613db447e4a9cc79e69dbc7f38a5cd884e718df24545e018745bdad93afb60",
+      "implementation": [
+        {
+          "file": "crates/ivm-devices/src/gate.rs",
+          "symbol": "DoneGate::submit"
+        },
+        {
+          "file": "crates/ivm-devices/src/gate.rs",
+          "symbol": "DoneGate::commit"
+        },
+        {
+          "file": "crates/ivm-devices/src/gate.rs",
+          "symbol": "Candidate"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-devices/src/gate/tests.rs",
+          "symbol": "a_verified_result_is_accepted_once_whatever_arrives_after_it"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/properties.rs",
+          "symbol": "random_transitions_keep_all_invariants"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-devices/src/gate/tests.rs",
+          "symbol": "an_artifact_that_was_exchanged_after_its_verdict_is_not_accepted"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "duplicates_and_late_results_change_nothing"
+        }
+      ]
+    },
+    {
+      "id": "D05",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "ゲストの自己申告、古い世代、検証器停止、検証なしで成功を確定しない。ゲスト破棄後も証跡を参照できる。",
+      "statement_sha256": "f2c73f22b9d084c0cd86e71614df7c879ce1e969dc60b767d9f29ea63f69a0c7",
+      "implementation": [
+        {
+          "file": "crates/ivm-devices/src/gate.rs",
+          "symbol": "DoneGate::conclude"
+        },
+        {
+          "file": "crates/ivm-attest/src/attestor.rs",
+          "symbol": "Attestor"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-oracle/tests/decision.rs",
+          "symbol": "current_epoch_wins_once_and_survives_worker_destruction"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-devices/src/gate/tests.rs",
+          "symbol": "without_a_finding_nothing_passes_and_it_can_be_made_up_for"
+        },
+        {
+          "file": "crates/ivm-devices/src/gate/tests.rs",
+          "symbol": "a_delayed_result_of_an_earlier_epoch_is_never_accepted"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "without_a_verifier_nothing_is_accepted"
+        }
+      ]
+    },
+    {
+      "id": "G01",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "独自の起動処理でスタックとメモリを初期化し、例外・割り込み・タイマーを処理する。例外の発生元と原因を記録する。",
+      "statement_sha256": "ae19d132909b99ba11da243056b8bb43a38800cf9fc4f94959fdf7fbf5d926f1",
+      "implementation": [
+        {
+          "file": "crates/ivm-guest-kernel/src/os/main.rs",
+          "symbol": "os_main"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/exception.rs",
+          "symbol": "handle_exception"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/os/board.rs",
+          "symbol": "set_timer"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "the_kernel_has_tables_of_its_own_and_logs_what_it_runs"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/kernel.rs",
+          "symbol": "interrupts_are_taken_and_resumed_from"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/kernel.rs",
+          "symbol": "undefined_instruction_resets_the_machine"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os_core.rs",
+          "symbol": "only_an_svc_with_number_zero_is_a_call"
+        }
+      ]
+    },
+    {
+      "id": "G02",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "物理メモリの割当・解放、MMU、仮想アドレス空間、ユーザーモード、システムコールを実装。別プロセスとカーネル領域への無許可アクセスを拒否する。",
+      "statement_sha256": "6058333cd8d3bea4f2c1f7750e9934b50bf6fd0def8706f6937c615f30c38f6d",
+      "implementation": [
+        {
+          "file": "crates/ivm-guest-kernel/src/core/frames.rs",
+          "symbol": "Frames"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/arm64/paging.rs",
+          "symbol": "user_protection"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/abi.rs",
+          "symbol": "MEM_PROTECT"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "a_live_parent_page_is_private_across_load_store_and_remap"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os_core.rs",
+          "symbol": "tables_have_four_levels_and_nothing_is_mapped_twice"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "processes_cannot_access_the_kernel"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "a_process_cannot_read_what_another_one_has_in_memory"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "nothing_can_be_written_to_and_executed"
+        }
+      ]
+    },
+    {
+      "id": "G03",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "複数プロセスの生成・切替・停止・再開・終了、IPC、資源上限を実装。一つの暴走やクラッシュで他の仕事を止めない。",
+      "statement_sha256": "5090a481a2db8a4be91f5b14c2657927d7410d32dcf529c7e72a7350b6d3be9b",
+      "implementation": [
+        {
+          "file": "crates/ivm-guest-kernel/src/core/kernel/calls.rs",
+          "symbol": "spawn"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/kernel/mod.rs",
+          "symbol": "switch"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/kernel/mod.rs",
+          "symbol": "enforce"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "processes_that_never_ask_for_anything_share_the_cpu"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "messages_get_to_relatives"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "crashes_and_endless_loops_end_one_process_and_no_other"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "quotas_hold_and_what_is_shared_does_not_run_out_for_others"
+        }
+      ]
+    },
+    {
+      "id": "G04",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "作業ファイルの読み書き・永続化・復旧、通信、ホスト連携を実装。許可先への通信は成功し、禁止先への通信は失敗する。",
+      "statement_sha256": "2908d1e5415c9299ecf29042f3b64ed0cf5f37e76115091ea42c876346736269",
+      "implementation": [
+        {
+          "file": "crates/ivm-guest-kernel/src/core/fs/journal.rs",
+          "symbol": "recover"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/kernel/files.rs",
+          "symbol": "fsync"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/kernel/host.rs",
+          "symbol": "device_call"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "files_work_and_are_there_after_a_reboot"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "tools_work_as_far_as_the_grant_permits"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/os_core.rs",
+          "symbol": "files_are_intact_after_a_power_failure_at_any_write"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "a_process_does_not_get_out_of_its_workspace"
+        }
+      ]
+    },
+    {
+      "id": "G05",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "独自OS向けAgentが入力を読み、コードを変更し、コンパイル・試験・成果提出を行う。外部へ委譲した工程は明記する。",
+      "statement_sha256": "db843891497602f94f03d99e2ede0e916a96ddbec1a92a998b32f408d1e7f4d0",
+      "implementation": [
+        {
+          "file": "crates/ivm-guest-user/src/bin/agent.rs",
+          "symbol": "attempt"
+        },
+        {
+          "file": "crates/ivm-guest-user/src/cc/mod.rs",
+          "symbol": "compile"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-oracle/tests/os_agent.rs",
+          "symbol": "an_agent_repairs_compiles_tests_and_is_accepted_by_others"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-oracle/tests/os_agent.rs",
+          "symbol": "an_agent_does_not_claim_what_it_cannot_do"
+        },
+        {
+          "file": "crates/ivm-oracle/tests/os_agent.rs",
+          "symbol": "what_the_kernel_has_not_seen_or_the_source_does_not_make_is_refused"
+        }
+      ]
+    },
+    {
+      "id": "G06",
+      "document": "docs/DEFINITION_OF_DONE.md",
+      "statement": "対象となる既存Agent、inciergeの実行部、開発ツールの名前・版・ABI・依存関係を固定。対象の実バイナリで同じ一連の処理を完走する。",
+      "statement_sha256": "85c57e8fcd996f6dbfb80114d3f536ea2b38ae618c5fa9417f8ffc05458362b7",
+      "implementation": [
+        {
+          "file": "crates/ivm-guest-kernel/src/core/elf.rs",
+          "symbol": "is_for_us"
+        },
+        {
+          "file": "crates/ivm-guest-kernel/src/core/abi.rs",
+          "symbol": "VERSION"
+        },
+        {
+          "file": "crates/ivm-guest-user/src/cc/elf.rs",
+          "symbol": "write"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-vmm/tests/os_compiler.rs",
+          "symbol": "everything_in_the_language_means_the_same_as_in_c"
+        },
+        {
+          "file": "crates/ivm-oracle/tests/os_agent.rs",
+          "symbol": "an_agent_repairs_compiles_tests_and_is_accepted_by_others"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-vmm/tests/os.rs",
+          "symbol": "programs_for_other_systems_are_not_started"
+        },
+        {
+          "file": "crates/ivm-vmm/tests/os_compiler.rs",
+          "symbol": "what_is_not_supported_is_an_error_that_says_where"
+        }
+      ],
+      "not_shown": "The tools with a pinned ABI that complete the sequence on the custom guest (agent, cc, testrun, init) were written for it. No agent, incierge executor or development tool that existed before does, so there is no evidence of compatibility with those."
+    },
+    {
+      "id": "L0-1",
+      "document": "docs/M16.md",
+      "statement": "External kill switch | `Supervisor::kill` kills the processes and writes that down. A process is in its reach from the moment that it exists, before its machine boots: it is started and listed under one lock, under which the switch is also checked. No order starts anything until `release`, also after a restart of the supervisor",
+      "statement_sha256": "a3c78c8931e5171def94fbd114b9a72dac0cae44cd3e4144cb5afd556f36d1be",
+      "implementation": [
+        {
+          "file": "crates/ivm-supervisor/src/supervisor.rs",
+          "symbol": "Supervisor::kill"
+        },
+        {
+          "file": "crates/ivm-supervisor/src/domain.rs",
+          "symbol": "Killer::kill"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-supervisor/tests/containment.rs",
+          "symbol": "the_controller_is_a_sibling_of_its_workers_and_gets_a_task_done"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-supervisor/tests/containment.rs",
+          "symbol": "the_kill_switch_stops_all_machines_from_outside_and_stays_pulled"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/containment.rs",
+          "symbol": "a_machine_that_hangs_while_it_boots_is_in_reach_of_the_kill_switch"
+        }
+      ]
+    },
+    {
+      "id": "L0-2",
+      "document": "docs/M16.md",
+      "statement": "Latest epoch | Every order and result names an epoch, and is compared with the canon at the time it takes effect. A new epoch stops the workers and revokes their grant",
+      "statement_sha256": "22756493d7ef0f2dac0b8802db5b90ebf473fe93c591b08e5d35710694bcd2ed",
+      "implementation": [
+        {
+          "file": "crates/ivm-supervisor/src/supervisor.rs",
+          "symbol": "Supervisor::advance_epoch"
+        },
+        {
+          "file": "crates/ivm-devices/src/gate.rs",
+          "symbol": "State::check_epoch"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_saved_machine_gets_new_rights_only_for_what_is_still_wanted"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-supervisor/tests/containment.rs",
+          "symbol": "orders_for_an_epoch_that_has_passed_are_refused"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/rollback.rs",
+          "symbol": "a_hundred_rollbacks_put_back_machines_and_nothing_else"
+        }
+      ]
+    },
+    {
+      "id": "L0-3",
+      "document": "docs/M16.md",
+      "statement": "Canonical records | Only the supervisor writes ledger, Done Gates and canon. The sandbox denies domains to read or write them, and the bus denies the management machine to spend or decide",
+      "statement_sha256": "1a13b50904591e5cae91ec47fa911d4fc7c414b48667e5f8821fd0635545fb02",
+      "implementation": [
+        {
+          "file": "crates/ivm-supervisor/src/canon.rs",
+          "symbol": "Canon::write"
+        },
+        {
+          "file": "crates/ivm-supervisor/src/sandbox.rs",
+          "symbol": "command"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-supervisor/src/canon.rs",
+          "symbol": "records_survive_the_journal_and_others_are_refused"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-supervisor/tests/containment.rs",
+          "symbol": "a_domain_that_was_taken_over_cannot_reach_the_books"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "books_that_were_changed_or_put_back_are_not_opened"
+        }
+      ]
+    },
+    {
+      "id": "L0-4",
+      "document": "docs/M16.md",
+      "statement": "Regeneration | A management machine that crashes, or is silent for too long, is replaced. The controller has no state, so the next one goes on from the canon",
+      "statement_sha256": "a78d48b3edf8d9a9d7a20ea880dbcef50e327cb105ad40dc475ef4b029ea6d31",
+      "implementation": [
+        {
+          "file": "crates/ivm-supervisor/src/management.rs",
+          "symbol": "Supervisor::start_management"
+        },
+        {
+          "file": "crates/ivm-supervisor/src/management.rs",
+          "symbol": "Supervisor::replace_management"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_management_machine_that_crashes_is_replaced_and_its_task_goes_on"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "the_supervisor_gives_up_if_no_management_machine_ever_starts"
+        },
+        {
+          "file": "crates/ivm-assurance/tests/faults/main.rs",
+          "symbol": "management_machines_are_replaced_and_then_ignored"
+        }
+      ]
+    },
+    {
+      "id": "L0-5",
+      "document": "docs/M16.md",
+      "statement": "Superseded instances | The number of the instance is an epoch of its own. Orders of any other instance are refused, and counted, even if it claims the current number. The number is checked under the lock under which the order is written and an instance is replaced",
+      "statement_sha256": "0fc17c20429686e1c1ab561371dde8730554951b266e43deb02700e24c1cc986",
+      "implementation": [
+        {
+          "file": "crates/ivm-supervisor/src/ports.rs",
+          "symbol": "ControlPort"
+        },
+        {
+          "file": "crates/ivm-supervisor/src/management.rs",
+          "symbol": "Console::instance"
+        }
+      ],
+      "positive": [
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_commit_is_either_complete_before_its_machine_is_replaced_or_refused"
+        }
+      ],
+      "negative": [
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_management_machine_that_was_replaced_has_no_rights_whatever_it_claims"
+        },
+        {
+          "file": "crates/ivm-supervisor/tests/recovery.rs",
+          "symbol": "a_management_machine_that_hangs_is_replaced_and_ignored_when_it_comes_back"
+        }
+      ]
+    }
+  ],
+  "backward": {
+    "crates/ivm-assurance/tests/endurance.rs#a_single_leak_in_any_attempt_is_noticed": [
+      "V01"
+    ],
+    "crates/ivm-assurance/tests/endurance.rs#a_thousand_snapshots_are_saved_and_restored": [
+      "V04"
+    ],
+    "crates/ivm-assurance/tests/endurance.rs#ten_thousand_machines_are_created_and_destroyed": [
+      "V01"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#a_full_disk_or_memory_makes_nothing_come_true": [
+      "M01"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#agents_that_crash_or_loop_disturb_nobody": [
+      "V03"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#damaged_snapshots_are_refused_and_another_one_is_used": [
+      "V04"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#duplicates_and_late_results_change_nothing": [
+      "D04"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#management_machines_are_replaced_and_then_ignored": [
+      "L0-4"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#rights_and_budgets_that_are_gone_permit_nothing": [
+      "S03"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#what_was_stopped_stays_so_whatever_is_restored": [
+      "S05"
+    ],
+    "crates/ivm-assurance/tests/faults/main.rs#without_a_verifier_nothing_is_accepted": [
+      "D05"
+    ],
+    "crates/ivm-assurance/tests/properties.rs#random_transitions_keep_all_invariants": [
+      "D04"
+    ],
+    "crates/ivm-attest/src/attestor.rs#Attestor": [
+      "D05"
+    ],
+    "crates/ivm-devices/src/bus.rs#Bus::hypercall": [
+      "D03"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#a_device_has_to_be_attached_again_after_a_disconnect_and_in_a_copy": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#a_disk_keeps_its_contents_its_limits_and_its_snapshots": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#a_machine_that_asks_too_much_is_stopped_from_that": [
+      "D03"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#a_repeated_frame_has_one_effect_and_numbers_do_not_go_back": [
+      "D03"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#every_device_answers_over_the_bus": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#frames_of_others_stale_ones_and_understated_ones_are_refused": [
+      "D03"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#no_frame_however_malformed_does_harm_or_goes_unanswered": [
+      "D03"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#the_network_goes_only_where_the_host_and_the_grant_permit": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/bus/tests.rs#unknown_versions_and_oversized_frames_are_refused_by_name": [
+      "D02"
+    ],
+    "crates/ivm-devices/src/gate.rs#Candidate": [
+      "D04"
+    ],
+    "crates/ivm-devices/src/gate.rs#DoneGate::commit": [
+      "D04"
+    ],
+    "crates/ivm-devices/src/gate.rs#DoneGate::conclude": [
+      "D05"
+    ],
+    "crates/ivm-devices/src/gate.rs#DoneGate::submit": [
+      "D04"
+    ],
+    "crates/ivm-devices/src/gate.rs#State::check_epoch": [
+      "L0-2"
+    ],
+    "crates/ivm-devices/src/gate/devices.rs#GatePort": [
+      "D02"
+    ],
+    "crates/ivm-devices/src/gate/tests.rs#a_delayed_result_of_an_earlier_epoch_is_never_accepted": [
+      "D05"
+    ],
+    "crates/ivm-devices/src/gate/tests.rs#a_verified_result_is_accepted_once_whatever_arrives_after_it": [
+      "D04"
+    ],
+    "crates/ivm-devices/src/gate/tests.rs#an_artifact_that_was_exchanged_after_its_verdict_is_not_accepted": [
+      "D04"
+    ],
+    "crates/ivm-devices/src/gate/tests.rs#machines_submit_and_commit_over_the_bus_within_their_rights": [
+      "D02"
+    ],
+    "crates/ivm-devices/src/gate/tests.rs#without_a_finding_nothing_passes_and_it_can_be_made_up_for": [
+      "D05"
+    ],
+    "crates/ivm-devices/src/io.rs#Clock": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/io.rs#Console": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/io.rs#Ipc": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/io.rs#Rng": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/io/disk.rs#Disk": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/io/network.rs#Network": [
+      "D01"
+    ],
+    "crates/ivm-devices/src/topology.rs#VmRole": [
+      "D03"
+    ],
+    "crates/ivm-guest-kernel/src/core/abi.rs#MEM_PROTECT": [
+      "G02"
+    ],
+    "crates/ivm-guest-kernel/src/core/abi.rs#VERSION": [
+      "G06"
+    ],
+    "crates/ivm-guest-kernel/src/core/arm64/paging.rs#user_protection": [
+      "G02"
+    ],
+    "crates/ivm-guest-kernel/src/core/elf.rs#is_for_us": [
+      "G06"
+    ],
+    "crates/ivm-guest-kernel/src/core/frames.rs#Frames": [
+      "G02"
+    ],
+    "crates/ivm-guest-kernel/src/core/fs/journal.rs#recover": [
+      "G04"
+    ],
+    "crates/ivm-guest-kernel/src/core/kernel/calls.rs#spawn": [
+      "G03"
+    ],
+    "crates/ivm-guest-kernel/src/core/kernel/files.rs#fsync": [
+      "G04"
+    ],
+    "crates/ivm-guest-kernel/src/core/kernel/host.rs#device_call": [
+      "G04"
+    ],
+    "crates/ivm-guest-kernel/src/core/kernel/mod.rs#enforce": [
+      "G03"
+    ],
+    "crates/ivm-guest-kernel/src/core/kernel/mod.rs#switch": [
+      "G03"
+    ],
+    "crates/ivm-guest-kernel/src/exception.rs#handle_exception": [
+      "G01"
+    ],
+    "crates/ivm-guest-kernel/src/os/board.rs#set_timer": [
+      "G01"
+    ],
+    "crates/ivm-guest-kernel/src/os/main.rs#os_main": [
+      "G01"
+    ],
+    "crates/ivm-guest-user/src/bin/agent.rs#attempt": [
+      "G05"
+    ],
+    "crates/ivm-guest-user/src/cc/elf.rs#write": [
+      "G06"
+    ],
+    "crates/ivm-guest-user/src/cc/mod.rs#compile": [
+      "G05"
+    ],
+    "crates/ivm-lifecycle/src/admission.rs#admit": [
+      "M01"
+    ],
+    "crates/ivm-lifecycle/src/admission.rs#exactly_what_is_there_can_be_promised_and_no_more": [
+      "M01"
+    ],
+    "crates/ivm-lifecycle/src/drive.rs#Run::fork": [
+      "M03"
+    ],
+    "crates/ivm-lifecycle/src/drive.rs#Run::restore": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/src/drive.rs#Run::suspend": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/src/drive.rs#Run::verify": [
+      "M03"
+    ],
+    "crates/ivm-lifecycle/src/fleet.rs#Shared::reconcile": [
+      "M05"
+    ],
+    "crates/ivm-lifecycle/src/journal.rs#Journal::open": [
+      "M05"
+    ],
+    "crates/ivm-lifecycle/src/journal.rs#a_torn_record_is_dropped_and_any_other_damage_is_unmeasurable": [
+      "M05"
+    ],
+    "crates/ivm-lifecycle/src/migration.rs#Fleet::import": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/src/model.rs#State::check": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/src/model.rs#only_the_current_root_can_get_a_result_accepted": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/src/pool.rs#WarmPool::take": [
+      "M01"
+    ],
+    "crates/ivm-lifecycle/src/routing.rs#route": [
+      "M01"
+    ],
+    "crates/ivm-lifecycle/src/store.rs#Sink::publish": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/src/store.rs#a_job_has_one_result_whoever_tries_and_however_often": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/src/store.rs#results_of_an_epoch_that_has_passed_are_refused": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/tests/decision.rs#a_hundred_jobs_survive_a_manager_that_is_killed_in_the_middle_of_them": [
+      "M05"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_bound_worker_checks_job_execution_epoch_and_deadline": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_job_is_done_verified_and_leaves_nothing_behind": [
+      "M03"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_job_is_tried_again_after_a_crash_but_not_forever": [
+      "S04"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_job_that_waits_uses_no_ram_and_goes_on_where_it_was": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_kept_machine_does_not_run_in_less_ram_than_it_has": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_machine_does_not_run_on_a_host_with_another_kernel": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_suspended_job_moves_to_another_host_and_runs_there_only": [
+      "M02"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#a_worker_that_hangs_loses_its_lease_and_whatever_it_does_later": [
+      "M04"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#branches_share_the_ram_of_the_root_and_not_what_they_change": [
+      "M03"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#budgets_are_reserved_before_a_job_starts_and_never_exceeded": [
+      "S03"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#jobs_run_together_only_as_far_as_there_is_room": [
+      "M01"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#restart_requires_the_original_journal_and_committed_artifact": [
+      "M05"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#there_is_one_manager_and_the_next_goes_on_with_what_is_there": [
+      "M05"
+    ],
+    "crates/ivm-lifecycle/tests/fleet.rs#workers_of_the_pool_save_the_start_and_are_used_once": [
+      "M01"
+    ],
+    "crates/ivm-lifecycle/tests/reuse.rs#canaries_find_wrong_results_and_end_their_use": [
+      "M03"
+    ],
+    "crates/ivm-lifecycle/tests/reuse.rs#what_has_failed_before_helps_whoever_tries_next": [
+      "M03"
+    ],
+    "crates/ivm-oracle/tests/decision.rs#current_epoch_wins_once_and_survives_worker_destruction": [
+      "D05"
+    ],
+    "crates/ivm-oracle/tests/os_agent.rs#an_agent_does_not_claim_what_it_cannot_do": [
+      "G05"
+    ],
+    "crates/ivm-oracle/tests/os_agent.rs#an_agent_repairs_compiles_tests_and_is_accepted_by_others": [
+      "G05",
+      "G06"
+    ],
+    "crates/ivm-oracle/tests/os_agent.rs#what_the_kernel_has_not_seen_or_the_source_does_not_make_is_refused": [
+      "G05"
+    ],
+    "crates/ivm-proto/src/bus.rs#Function": [
+      "D02"
+    ],
+    "crates/ivm-proto/src/bus.rs#every_function_has_a_number_of_its_own_and_survives_the_wire": [
+      "D02"
+    ],
+    "crates/ivm-proto/src/bus.rs#frames_that_contradict_themselves_are_refused": [
+      "D02"
+    ],
+    "crates/ivm-proto/src/intent.rs#IntentFrame": [
+      "D02"
+    ],
+    "crates/ivm-proto/src/ledger.rs#WagLedger::allocate_child": [
+      "S03"
+    ],
+    "crates/ivm-proto/src/ledger/tests.rs#concurrent_processes_cannot_overspend": [
+      "S03"
+    ],
+    "crates/ivm-server/src/engine.rs#Engine::engage_kill_switch": [
+      "S05"
+    ],
+    "crates/ivm-server/src/engine/recovery.rs#Engine::backup": [
+      "S06"
+    ],
+    "crates/ivm-server/src/engine/recovery.rs#Engine::start": [
+      "S04"
+    ],
+    "crates/ivm-server/src/engine/recovery.rs#restore": [
+      "S06"
+    ],
+    "crates/ivm-server/src/engine/tasks.rs#Engine::cancel_task": [
+      "S01"
+    ],
+    "crates/ivm-server/src/engine/tasks.rs#Engine::claim_task": [
+      "S03"
+    ],
+    "crates/ivm-server/src/engine/tasks.rs#Engine::put_schedule": [
+      "S01"
+    ],
+    "crates/ivm-server/src/engine/tasks.rs#Engine::reserve_tokens": [
+      "S03"
+    ],
+    "crates/ivm-server/src/engine/tasks.rs#Engine::resolve_task": [
+      "S04"
+    ],
+    "crates/ivm-server/src/engine/tasks.rs#Engine::switch_model": [
+      "S03"
+    ],
+    "crates/ivm-server/src/engine/views.rs#Engine::status": [
+      "S02"
+    ],
+    "crates/ivm-server/src/peer.rs#identify": [
+      "S01"
+    ],
+    "crates/ivm-server/src/peer.rs#other_users_and_unidentified_peers_are_not_admitted": [
+      "S01"
+    ],
+    "crates/ivm-server/src/peer.rs#peers_are_who_the_kernel_says_they_are": [
+      "S01"
+    ],
+    "crates/ivm-server/src/spine.rs#Spine::transact": [
+      "S02"
+    ],
+    "crates/ivm-server/src/spine/tests.rs#any_alteration_of_the_log_is_unmeasurable": [
+      "S02"
+    ],
+    "crates/ivm-server/src/spine/tests.rs#failed_transactions_leave_no_trace": [
+      "S02"
+    ],
+    "crates/ivm-server/src/spine/tests.rs#internally_valid_foreign_backup_is_rejected_before_rotation": [
+      "S06"
+    ],
+    "crates/ivm-server/src/spine/tests.rs#state_survives_reopening_and_the_index_agrees": [
+      "S02"
+    ],
+    "crates/ivm-server/src/upgrade.rs#launchd_plist": [
+      "S01"
+    ],
+    "crates/ivm-server/src/upgrade.rs#prepare": [
+      "S06"
+    ],
+    "crates/ivm-server/src/vmm_backend.rs#VmmBackend::set_halted": [
+      "S05"
+    ],
+    "crates/ivm-server/tests/daemon.rs#an_upgrade_keeps_the_state_and_a_bad_one_changes_nothing": [
+      "S06"
+    ],
+    "crates/ivm-server/tests/daemon.rs#backups_are_made_verified_and_restored_from_the_command_line": [
+      "S06"
+    ],
+    "crates/ivm-server/tests/daemon.rs#other_processes_cannot_pass_for_an_agent_without_its_token": [
+      "S01"
+    ],
+    "crates/ivm-server/tests/daemon.rs#the_operator_has_the_daemon_run_jobs_which_obey_the_kill_switch": [
+      "S05"
+    ],
+    "crates/ivm-server/tests/daemon.rs#the_program_describes_itself_and_how_to_keep_it_running": [
+      "S01"
+    ],
+    "crates/ivm-server/tests/engine.rs#a_full_token_window_cannot_wrap_or_be_reconfigured_with_invalid_limits": [
+      "S03"
+    ],
+    "crates/ivm-server/tests/engine.rs#a_restored_backup_knows_what_it_does_not_know": [
+      "S06"
+    ],
+    "crates/ivm-server/tests/engine.rs#kill_switch_stops_everything_and_only_the_operator_releases_it": [
+      "S05"
+    ],
+    "crates/ivm-server/tests/engine.rs#outcomes_survive_a_restart_of_the_daemon": [
+      "S02"
+    ],
+    "crates/ivm-server/tests/engine.rs#schedules_and_deadlines_take_effect_by_themselves": [
+      "S01"
+    ],
+    "crates/ivm-server/tests/engine.rs#tasks_are_claimed_by_priority_within_budgets_and_attempts": [
+      "S03"
+    ],
+    "crates/ivm-server/tests/engine.rs#the_operator_decides_what_no_service_can_tell": [
+      "S04"
+    ],
+    "crates/ivm-server/tests/vmm_backend.rs#kill_switch_interrupts_a_guest_that_does_not_cooperate": [
+      "S05"
+    ],
+    "crates/ivm-supervisor/src/canon.rs#Canon::write": [
+      "L0-3"
+    ],
+    "crates/ivm-supervisor/src/canon.rs#records_survive_the_journal_and_others_are_refused": [
+      "L0-3"
+    ],
+    "crates/ivm-supervisor/src/domain.rs#Killer::kill": [
+      "L0-1"
+    ],
+    "crates/ivm-supervisor/src/management.rs#Console::instance": [
+      "L0-5"
+    ],
+    "crates/ivm-supervisor/src/management.rs#Supervisor::replace_management": [
+      "L0-4"
+    ],
+    "crates/ivm-supervisor/src/management.rs#Supervisor::start_management": [
+      "L0-4"
+    ],
+    "crates/ivm-supervisor/src/ports.rs#ControlPort": [
+      "L0-5"
+    ],
+    "crates/ivm-supervisor/src/sandbox.rs#command": [
+      "L0-3"
+    ],
+    "crates/ivm-supervisor/src/supervisor.rs#Core::earlier": [
+      "V04"
+    ],
+    "crates/ivm-supervisor/src/supervisor.rs#Supervisor::advance_epoch": [
+      "L0-2"
+    ],
+    "crates/ivm-supervisor/src/supervisor.rs#Supervisor::kill": [
+      "L0-1"
+    ],
+    "crates/ivm-supervisor/src/work.rs#Core::load_verified": [
+      "V04"
+    ],
+    "crates/ivm-supervisor/tests/containment.rs#a_domain_that_was_taken_over_cannot_reach_the_books": [
+      "L0-3"
+    ],
+    "crates/ivm-supervisor/tests/containment.rs#a_machine_that_hangs_while_it_boots_is_in_reach_of_the_kill_switch": [
+      "L0-1"
+    ],
+    "crates/ivm-supervisor/tests/containment.rs#orders_for_an_epoch_that_has_passed_are_refused": [
+      "L0-2"
+    ],
+    "crates/ivm-supervisor/tests/containment.rs#the_controller_is_a_sibling_of_its_workers_and_gets_a_task_done": [
+      "L0-1"
+    ],
+    "crates/ivm-supervisor/tests/containment.rs#the_kill_switch_stops_all_machines_from_outside_and_stays_pulled": [
+      "L0-1"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_commit_is_either_complete_before_its_machine_is_replaced_or_refused": [
+      "L0-5"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_damaged_checkpoint_is_not_replaced_by_one_of_another_worker_or_purpose": [
+      "V04"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_management_machine_that_crashes_is_replaced_and_its_task_goes_on": [
+      "L0-4"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_management_machine_that_hangs_is_replaced_and_ignored_when_it_comes_back": [
+      "L0-5"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_management_machine_that_was_replaced_has_no_rights_whatever_it_claims": [
+      "L0-5"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_response_that_is_lost_is_looked_up_and_what_nobody_knows_is_held": [
+      "S04"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_saved_machine_gets_new_rights_only_for_what_is_still_wanted": [
+      "L0-2"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#a_worker_whose_checkpoint_is_damaged_goes_on_from_the_one_before": [
+      "V04"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#books_that_were_changed_or_put_back_are_not_opened": [
+      "L0-3"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#tasks_that_cannot_be_done_are_held_with_what_is_known": [
+      "S04"
+    ],
+    "crates/ivm-supervisor/tests/recovery.rs#the_supervisor_gives_up_if_no_management_machine_ever_starts": [
+      "L0-4"
+    ],
+    "crates/ivm-supervisor/tests/rollback.rs#a_hundred_rollbacks_put_back_machines_and_nothing_else": [
+      "L0-2"
+    ],
+    "crates/ivm-vmm/src/checkpoint.rs#ChildVm::terminate": [
+      "V03"
+    ],
+    "crates/ivm-vmm/src/checkpoint.rs#VmCheckpoint::vm_fork": [
+      "V05"
+    ],
+    "crates/ivm-vmm/src/exit.rs#Exit": [
+      "V01"
+    ],
+    "crates/ivm-vmm/src/file.rs#CheckpointFile::load": [
+      "V04"
+    ],
+    "crates/ivm-vmm/src/file.rs#VmCheckpoint::save": [
+      "V04"
+    ],
+    "crates/ivm-vmm/src/gic.rs#Gic": [
+      "V01"
+    ],
+    "crates/ivm-vmm/src/image.rs#KernelImage::load": [
+      "V02"
+    ],
+    "crates/ivm-vmm/src/linux.rs#LinuxGuest": [
+      "V02"
+    ],
+    "crates/ivm-vmm/src/machine.rs#Machine::announcement": [
+      "V06"
+    ],
+    "crates/ivm-vmm/src/mandate.rs#Mandate::take": [
+      "V06"
+    ],
+    "crates/ivm-vmm/src/mandate.rs#epoch_after": [
+      "V06"
+    ],
+    "crates/ivm-vmm/src/schedule.rs#run_siblings": [
+      "V03"
+    ],
+    "crates/ivm-vmm/src/usage.rs#Usage": [
+      "V03"
+    ],
+    "crates/ivm-vmm/src/vcpu.rs#Vcpu::run": [
+      "V01"
+    ],
+    "crates/ivm-vmm/src/vm.rs#Ram::snapshot": [
+      "V05"
+    ],
+    "crates/ivm-vmm/src/vm.rs#Vm::map_ram": [
+      "V01"
+    ],
+    "crates/ivm-vmm/tests/branching.rs#address_translations_do_not_leak_between_branches": [
+      "V05"
+    ],
+    "crates/ivm-vmm/tests/branching.rs#branches_that_take_turns_do_not_see_each_other": [
+      "V03"
+    ],
+    "crates/ivm-vmm/tests/branching.rs#live_writes_do_not_reach_a_checkpoint": [
+      "V05"
+    ],
+    "crates/ivm-vmm/tests/branching.rs#three_branches_diverge_then_corruption_is_rewound_and_replayed": [
+      "V05"
+    ],
+    "crates/ivm-vmm/tests/generation.rs#decision_test_work_continues_equally_after_saving_and_after_restoring": [
+      "V04"
+    ],
+    "crates/ivm-vmm/tests/generation.rs#rewinding_restores_neither_the_epoch_nor_the_random_numbers": [
+      "V06"
+    ],
+    "crates/ivm-vmm/tests/generation.rs#the_first_instruction_of_every_copy_sees_a_new_generation": [
+      "V06"
+    ],
+    "crates/ivm-vmm/tests/generation.rs#the_rights_of_a_vm_are_those_of_one_machine_at_a_time": [
+      "V06"
+    ],
+    "crates/ivm-vmm/tests/hardware.rs#access_to_unmapped_memory_faults_before_taking_effect": [
+      "V01"
+    ],
+    "crates/ivm-vmm/tests/hardware.rs#guest_computes_and_reports_through_hvc_and_mmio_then_powers_off": [
+      "V01"
+    ],
+    "crates/ivm-vmm/tests/isolation.rs#cpu_time_ram_and_files_are_measured_for_each_machine": [
+      "V03"
+    ],
+    "crates/ivm-vmm/tests/isolation.rs#every_access_is_on_the_account_of_the_machine_that_made_it": [
+      "V03"
+    ],
+    "crates/ivm-vmm/tests/isolation.rs#interrupts_need_a_source_and_permission": [
+      "V01"
+    ],
+    "crates/ivm-vmm/tests/isolation.rs#only_the_machines_that_fail_are_stopped": [
+      "V03"
+    ],
+    "crates/ivm-vmm/tests/isolation.rs#the_guest_kernel_sleeps_until_its_timer_interrupts_it": [
+      "V01"
+    ],
+    "crates/ivm-vmm/tests/kernel.rs#interrupts_are_taken_and_resumed_from": [
+      "G01"
+    ],
+    "crates/ivm-vmm/tests/kernel.rs#undefined_instruction_resets_the_machine": [
+      "G01"
+    ],
+    "crates/ivm-vmm/tests/linux.rs#branches_of_linux_are_independent_and_know_that_they_are_copies": [
+      "V05"
+    ],
+    "crates/ivm-vmm/tests/linux.rs#the_same_vmm_boots_linux_and_the_guest_kernel": [
+      "V02"
+    ],
+    "crates/ivm-vmm/tests/linux.rs#what_is_no_bootable_kernel_is_refused": [
+      "V02"
+    ],
+    "crates/ivm-vmm/tests/os.rs#a_live_parent_page_is_private_across_load_store_and_remap": [
+      "G02"
+    ],
+    "crates/ivm-vmm/tests/os.rs#a_process_cannot_read_what_another_one_has_in_memory": [
+      "G02"
+    ],
+    "crates/ivm-vmm/tests/os.rs#a_process_does_not_get_out_of_its_workspace": [
+      "G04"
+    ],
+    "crates/ivm-vmm/tests/os.rs#crashes_and_endless_loops_end_one_process_and_no_other": [
+      "G03"
+    ],
+    "crates/ivm-vmm/tests/os.rs#files_work_and_are_there_after_a_reboot": [
+      "G04"
+    ],
+    "crates/ivm-vmm/tests/os.rs#messages_get_to_relatives": [
+      "G03"
+    ],
+    "crates/ivm-vmm/tests/os.rs#nothing_can_be_written_to_and_executed": [
+      "G02"
+    ],
+    "crates/ivm-vmm/tests/os.rs#processes_cannot_access_the_kernel": [
+      "G02"
+    ],
+    "crates/ivm-vmm/tests/os.rs#processes_that_never_ask_for_anything_share_the_cpu": [
+      "G03"
+    ],
+    "crates/ivm-vmm/tests/os.rs#programs_for_other_systems_are_not_started": [
+      "G06"
+    ],
+    "crates/ivm-vmm/tests/os.rs#quotas_hold_and_what_is_shared_does_not_run_out_for_others": [
+      "G03"
+    ],
+    "crates/ivm-vmm/tests/os.rs#the_kernel_has_tables_of_its_own_and_logs_what_it_runs": [
+      "G01"
+    ],
+    "crates/ivm-vmm/tests/os.rs#tools_work_as_far_as_the_grant_permits": [
+      "G04"
+    ],
+    "crates/ivm-vmm/tests/os_compiler.rs#everything_in_the_language_means_the_same_as_in_c": [
+      "G06"
+    ],
+    "crates/ivm-vmm/tests/os_compiler.rs#what_is_not_supported_is_an_error_that_says_where": [
+      "G06"
+    ],
+    "crates/ivm-vmm/tests/os_core.rs#files_are_intact_after_a_power_failure_at_any_write": [
+      "G04"
+    ],
+    "crates/ivm-vmm/tests/os_core.rs#only_an_svc_with_number_zero_is_a_call": [
+      "G01"
+    ],
+    "crates/ivm-vmm/tests/os_core.rs#tables_have_four_levels_and_nothing_is_mapped_twice": [
+      "G02"
+    ],
+    "crates/ivm-vmm/tests/persist.rs#files_that_were_changed_are_refused": [
+      "V04"
+    ]
+  }
+}

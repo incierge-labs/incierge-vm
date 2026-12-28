@@ -1,0 +1,150 @@
+[package]
+name = "ivm-fuzz"
+description = "Properties of everything that parses what a guest or somebody else has written"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Incierge Open Source Authors"]
+repository = "https://github.com/incierge-labs/incierge-vm"
+publish = false
+
+# Instrumented for libFuzzer, so it is not in the workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+default = ["libfuzzer", "server"]
+libfuzzer = ["dep:libfuzzer-sys"]
+# What needs SQLite and Swift, which Miri cannot execute.
+server = ["dep:ivm-server"]
+
+[dependencies]
+ivm-devices = { path = "../crates/ivm-devices" }
+ivm-guest-init = { path = "../crates/ivm-guest-init" }
+ivm-guest-kernel = { path = "../crates/ivm-guest-kernel" }
+ivm-proto = { path = "../crates/ivm-proto" }
+ivm-server = { path = "../crates/ivm-server", optional = true }
+ivm-vmm = { path = "../crates/ivm-vmm" }
+libfuzzer-sys = { version = "0.4", optional = true }
+serde_json = "1"
+tempfile = "3"
+
+[profile.release]
+debug = 1
+# An overflow is a defect here, also where it would only wrap.
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "esr_exit"
+path = "fuzz_targets/esr_exit.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "mmio_devices"
+path = "fuzz_targets/mmio_devices.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "tap_ring"
+path = "fuzz_targets/tap_ring.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "bus_frame"
+path = "fuzz_targets/bus_frame.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "bus_answer"
+path = "fuzz_targets/bus_answer.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "wag_ledger"
+path = "fuzz_targets/wag_ledger.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "elf_images"
+path = "fuzz_targets/elf_images.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "fdt"
+path = "fuzz_targets/fdt.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "frames_paging"
+path = "fuzz_targets/frames_paging.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "fs_mount"
+path = "fuzz_targets/fs_mount.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "secret_scan"
+path = "fuzz_targets/secret_scan.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "init_frame"
+path = "fuzz_targets/init_frame.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "json_rpc"
+path = "fuzz_targets/json_rpc.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer", "server"]

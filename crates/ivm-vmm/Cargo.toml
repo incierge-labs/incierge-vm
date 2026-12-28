@@ -1,0 +1,24 @@
+[package]
+name = "ivm-vmm"
+description = "Lv.3 ARM64 VMM on Hypervisor.framework"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+getrandom.workspace = true
+ivm-devices = { path = "../ivm-devices" }
+ivm-guest-kernel = { path = "../ivm-guest-kernel" }
+ivm-proto = { path = "../ivm-proto" }
+rustix = { workspace = true, features = ["fs", "mm"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ivm-attest = { path = "../ivm-attest" }
+ivm-guest-user = { path = "../ivm-guest-user" }

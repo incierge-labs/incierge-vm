@@ -1,0 +1,26 @@
+[package]
+name = "ivm-guest-init"
+description = "Lv.5-A guest PID 1 supervisor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ivm-guest-init"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+ivm-proto = { path = "../ivm-proto" }
+libc.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "mount", "process", "system", "termios"] }
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The sources that `tests/guest_programs.rs` includes use its library.
+ivm-guest-kernel = { path = "../ivm-guest-kernel" }
+rustix = { workspace = true, features = ["pty"] }
+tempfile.workspace = true

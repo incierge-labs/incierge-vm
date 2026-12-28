@@ -1,0 +1,27 @@
+[package]
+name = "ivm-linux-init"
+description = "First process of the Linux guests that ivm-vmm is compared with"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Incierge Open Source Authors"]
+repository = "https://github.com/incierge-labs/incierge-vm"
+publish = false
+
+# Built for `aarch64-unknown-none`, like the guest kernel, so it is not in the workspace.
+[workspace]
+
+[dependencies]
+ivm-guest-kernel = { path = "../ivm-guest-kernel" }
+
+[[bin]]
+name = "ivm-linux-init"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

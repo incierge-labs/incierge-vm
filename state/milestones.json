@@ -1,0 +1,245 @@
+{
+  "schema": "incierge-vm.milestones.v1",
+  "milestones": [
+    {
+      "id": "M01",
+      "level": "Lv.1",
+      "title": "Cargo Workspace, Core Contracts (ivm-proto), Bare-Metal Stub, and WAG Budget Spine",
+      "status": "done",
+      "requirements": [
+        "Create root Cargo.toml workspace with host members crates/ivm-proto, crates/ivm-server, crates/ivm-driver, crates/ivm-vmm, crates/ivm-devices, crates/ivm-guest-init, and exclude = [\"crates/ivm-guest-kernel\"].",
+        "Scaffold crates/ivm-guest-kernel as a freestanding #![no_std] #![no_main] crate with an ARM64 _start assembly stub, panic handler, and .cargo/config.toml or linker args so `cargo build --manifest-path crates/ivm-guest-kernel/Cargo.toml --target aarch64-unknown-none --release` compiles cleanly.",
+        "In crates/ivm-proto, define core types (VmId, SnapshotId, VmSpec, ForkRequest, ExecRequest, ExecReceipt, TapEvent, DiffEntry, Reversibility, WagGrant, WagError) and the SandboxBackend trait.",
+        "Implement an append-only file-locked (flock) WAG budget & state spine ledger in ivm-proto: child allocation + settled spend > parent cost_cap_micro_usd rejects with BudgetExceeded (exact boundary == passes); non-subset tool_scopes, exp > parent.exp, or Irreversible under Reversible parent rejects with MonotonicityViolation; unused budget settlement refunds parent idempotently (double settle is a no-op/rejected without double refund); missing parent or unreadable ledger fails closed as Unmeasurable.",
+        "Include thorough falsifiable unit tests covering positive, exact boundary, negative, double-settlement, and unmeasurable controls."
+      ],
+      "completed_at": "2026-12-26T00:43:45Z",
+      "passed_tests": 22
+    },
+    {
+      "id": "M02",
+      "level": "Lv.1",
+      "title": "Agentic Server Control-Plane Daemon & Client (ivm-server)",
+      "status": "done",
+      "requirements": [
+        "Implement a persistent Unix domain socket JSON-RPC server and client in crates/ivm-server supporting vm.create, vm.fork, vm.exec, vm.tap_read, vm.diff, vm.rollback, vm.destroy, and wag.settle.",
+        "Provide a deterministic directory/process reference SandboxBackend enforcing WagGrant checks before vm.exec and recording host-side TapEvents.",
+        "Write live Unix socket integration tests exercising create -> exec -> fork -> diverging edits -> diff -> rollback -> budget exhaustion rejection -> destroy."
+      ],
+      "completed_at": "2026-12-26T00:54:09Z",
+      "passed_tests": 38
+    },
+    {
+      "id": "M03",
+      "level": "Lv.2",
+      "title": "macOS APFS Zero-Copy CoW Snapshot & Content-Addressed Diff Driver (ivm-driver)",
+      "status": "done",
+      "requirements": [
+        "Call real macOS clonefile(2) via FFI in crates/ivm-driver for O(1) Copy-on-Write cloning of VM workspace trees and multi-megabyte raw disk images on APFS.",
+        "Implement content-addressed SHA-256 tree snapshot, diff (Added, Modified, Deleted with digests), and O(1) rollback via APFS clone swap.",
+        "Verify distinct inodes after clonefile(2), zero mutation leakage to parent snapshot SHA-256 when child mutates files, and exact rollback restoration including deletion of newly added files."
+      ],
+      "completed_at": "2026-12-26T00:58:35Z",
+      "passed_tests": 48
+    },
+    {
+      "id": "M04",
+      "level": "Lv.3",
+      "title": "Custom ARM64 Hardware Hypervisor VMM Core on Hypervisor.framework (ivm-vmm)",
+      "status": "done",
+      "requirements": [
+        "Write direct Rust FFI bindings in crates/ivm-vmm to macOS ARM64 Hypervisor.framework (hv_vm_create, hv_vm_destroy, hv_vm_map, hv_vm_unmap, hv_vcpu_create, hv_vcpu_destroy, hv_vcpu_get_reg, hv_vcpu_set_reg, hv_vcpu_get_sys_reg, hv_vcpu_set_sys_reg, hv_vcpu_run, hv_vcpus_exit).",
+        "Allocate 16-KiB page-aligned guest physical RAM, load raw ARM64 machine code, initialize EL1h registers, execute on M1 hardware vCPU, and decode HV_EXIT_REASON_EXCEPTION (HVC hypercalls + DABT MMIO read/write traps).",
+        "Write hardware VMM tests executing real ARM64 instructions in EL1, emitting MMIO/HVC output to host VMM, plus negative controls trapping unmapped guest memory faults and vCPU timeout exit."
+      ],
+      "completed_at": "2026-12-26T01:07:37Z",
+      "passed_tests": 71
+    },
+    {
+      "id": "M05",
+      "level": "Lv.3",
+      "title": "Sub-Millisecond CoW Guest RAM Branching (vm_fork) & Time-Travel Rewind (ivm-vmm)",
+      "status": "done",
+      "requirements": [
+        "Capture full architectural vCPU + EL1 system register checkpoints (VmCheckpoint) and fast page-level guest RAM snapshots in crates/ivm-vmm.",
+        "Implement vm_fork() splitting a paused mid-execution hardware VM into N independent child VMs resuming from exact PC with isolated RAM, and vm_rewind() restoring a prior VmCheckpoint after simulated memory corruption.",
+        "Verify on real Hypervisor.framework: boot guest -> advance state -> checkpoint -> fork 3 branches with distinct hypercall inputs -> verify independent outputs without cross-talk -> corrupt RAM -> rewind -> verify clean deterministic replay."
+      ],
+      "completed_at": "2026-12-26T01:17:32Z",
+      "passed_tests": 83
+    },
+    {
+      "id": "M06",
+      "level": "Lv.4",
+      "title": "Agent-Native Virtual Device: Zero-Bypass Host Execution Tap (ivm-devices)",
+      "status": "done",
+      "requirements": [
+        "Implement VirtioTap in crates/ivm-devices wired into ivm-vmm via MMIO/HVC traps, appending guest events directly into a host-owned SHA-256 hash-chained ring buffer outside guest physical memory mappings.",
+        "Run an adversarial ARM64 guest payload test that emits events and then attempts to overwrite MMIO registers and guest RAM to erase/forge prior tap entries; prove host hash chain stays intact and records the tamper attempt."
+      ],
+      "completed_at": "2026-12-26T01:23:08Z",
+      "passed_tests": 95
+    },
+    {
+      "id": "M07",
+      "level": "Lv.4",
+      "title": "Agent-Native Virtual Device: Secretless WAG Capability & Egress Gate (ivm-devices)",
+      "status": "done",
+      "requirements": [
+        "Implement VirtioWag in crates/ivm-devices: zero host credentials/keys ever enter guest physical RAM (scan 100% of guest RAM in test asserting 0 bytes of host secret sentinel).",
+        "Guest submits structured tool/egress requests via HVC/shared descriptor; host VMM validates WagGrant (tool_scopes, reversibility, expiration, micro-USD deduction in ivm-proto) before invoking host handler and returning sanitized bytes.",
+        "Test authorized call, unauthorized tool scope rejection, irreversible call blocked under reversible grant, and mid-run budget exhaustion."
+      ],
+      "completed_at": "2026-12-26T01:30:01Z",
+      "passed_tests": 112
+    },
+    {
+      "id": "M08",
+      "level": "Lv.5-A",
+      "title": "Apple Virtualization.framework Bridge & Guest Rust PID 1 Supervisor (swift/vz-bridge & ivm-guest-init)",
+      "status": "done",
+      "requirements": [
+        "Create swift/vz-bridge exposing C-ABI functions over Apple Virtualization.framework configuration validation & serial-port pipe wiring, callable from ivm-driver.",
+        "Implement crates/ivm-guest-init length-prefixed JSON command supervisor protocol over serial/pipe with deterministic env scrubbing, process timeout kill, and structured exit receipts."
+      ],
+      "completed_at": "2026-12-26T01:47:00Z",
+      "passed_tests": 154
+    },
+    {
+      "id": "M09",
+      "level": "Lv.5-B",
+      "title": "Bare-Metal #![no_std] ARM64 Guest Kernel Booting on Custom ivm-vmm (ivm-guest-kernel)",
+      "status": "done",
+      "requirements": [
+        "Upgrade crates/ivm-guest-kernel into a complete freestanding ARM64 micro-kernel with linker script, 16-KiB stack init, .bss zeroing, 2048-byte aligned VBAR_EL1 exception vector table, MMIO UART driver, and HVC client speaking VirtioTap + VirtioWag + PSCI poweroff.",
+        "Add an integration test in ivm-vmm that loads the compiled aarch64-unknown-none kernel image into M1 Hypervisor.framework guest RAM, boots to Rust kernel_main, verifies UART banner + VirtioTap attestation + VirtioWag authorized & rejected calls, and confirms sub-5ms cold boot to clean PSCI shutdown."
+      ],
+      "completed_at": "2026-12-26T02:01:11Z",
+      "passed_tests": 169
+    },
+    {
+      "id": "M10",
+      "level": "Lv.1-Lv.5",
+      "title": "Full-Stack Integration & Quantitative Benchmark Suite (ivm-bench)",
+      "status": "done",
+      "requirements": [
+        "Wire ivm-server (Lv.1) -> VmmBackend (ivm-vmm Lv.3 + ivm-devices Lv.4 + ivm-guest-kernel Lv.5-B + ivm-driver APFS CoW Lv.2).",
+        "Build ivm-bench measuring real Apple Silicon latencies: bare-metal Lv.5 cold boot, 8-way hardware vm_fork, vm_rewind recovery, APFS clonefile workspace fork, and 100% block rate across all WAG/tap/secretless negative controls, writing JSON results and updating README.md."
+      ],
+      "completed_at": "2026-12-26T02:18:46Z",
+      "passed_tests": 189
+    },
+    {
+      "id": "M11",
+      "level": "Lv.1-Foundation",
+      "title": "10 Foundation Models, incierge-kernel Reuse (PeerToken, Cold/Hot Spine, ActionableRefusal), Protocol-Neutral 12-Intent ABI & Pluggable MCP/A2A Adapters (S01..S06)",
+      "status": "done",
+      "requirements": [
+        "Read docs/DEFINITION_OF_DONE.md, docs/FOUNDATION_MODELS.md, docs/SYSTEMS_ENGINEERING.md, and inspect read-only ~/ref/incierge-ro/crates/incierge-kernel/src/ and ~/ref/incierge-oss-ro/.",
+        "Harden crates/ivm-guest-init so startup/spawn closes or marks FD_CLOEXEC on all inherited file descriptors >= 3 except its own control descriptors (fixing parent-shell FD inheritance into child commands).",
+        "Port kernel-verified peer identity from ~/ref/incierge-ro/crates/incierge-kernel/src/identity.rs into ivm-server/ivm-proto using macOS getsockopt(LOCAL_PEERCRED / LOCAL_PEERPID / LOCAL_PEERTOKEN audit_token_t pidversion) and structured ActionableRefusal ({refusal_code, current_epoch, remaining_budget_micro_usd, failed_invariant, allowed_next_actions}).",
+        "Implement the 5-way Identity separation (AgentId, TaskId, ExecutionId, VmId, Epoch) in ivm-proto: any vm_fork automatically assigns fresh VmId & ExecutionId and demotes child branches to uncommitted hypothesis authority (no direct external commit privilege).",
+        "Upgrade the State Spine to separate Cold Audit Log (.jsonl hash-chained + Ed25519 signature attestation) and Hot State Index (SQLite with PRAGMA query_only read path, latest-per-key view, and snapshot carry-forward rotation), plus ivm --schema self-describing JSON Schema output, Kill Switch (S05), zero-state-loss upgrade/reload, and backup/restore verification (S06).",
+        "Define the protocol-neutral 12-operation Intent ABI (Discover, Invoke, Delegate, Authorize, Observe, Suspend, Resume, Cancel, Submit, Verify, Commit, Reconcile) with zero MCP/A2A terms in Lv.2-Lv.5, and implement Lv.1 ProtocolAdapter trait with working MCP Adapter and A2A Adapter (mapping external A2A Completed strictly to unverified ArtifactReceived, staging Irreversible Side-Effects in an Outbox until DoneGate commit while allowing Read/Idempotent calls during Fork, and supporting Wake-on-Event resume)."
+      ],
+      "completed_at": "2026-12-26T03:39:50Z",
+      "passed_tests": 281
+    },
+    {
+      "id": "M12",
+      "level": "Lv.2",
+      "title": "Complete VM Lifecycle Manager: Warm Pool, Terrain-First Admission, Suspend/Resume Memory Reclamation, Migration, Epoch Fencing & 100-Job Mid-Crash Reconciliation (M01..M05)",
+      "status": "done",
+      "requirements": [
+        "Implement full Lv.2 Lifecycle Manager (M01..M05): pre-booted Warm Pool, host RAM/CPU terrain-first Admission Control & upfront budget reservation (reusing patterns from ~/ref/incierge-ro/crates/incierge-kernel/src/capacity.rs and dispatch_rank.rs), and multi-model routing.",
+        "Implement VM Suspend to disk snapshot with verifiable host RAM reclamation while idle/waiting for external events, fast Resume on demand or Lv.1 Wake-on-Event arrival, and portable VM Migration bundle export/import with integrity verification across independent host directories/instances.",
+        "Implement time-bounded Lease management, monotonic Epoch Fencing rejecting any stale execution entity update at every boundary, WAL Group Commit (batched single-fsync hash-chain persistence across concurrent VM commits so APFS fsync never bottlenecks parallel branches), 2-tier XNU zero-copy multi-process VMM worker pool (Hot parallel exploration via mach_make_memory_entry_64 + mach_vm_remap(..., copy=TRUE) across separate hv_vm_create worker processes; Warm snapshot reuse via APFS file-backed mmap(MAP_PRIVATE) demand paging), Garbage Collection of expired snapshots/VMs with zero residual secrets, and deterministic reconcile() on daemon restart re-adopting or recovering in-flight state.",
+        "Implement first-class ReusePolicy (NoReuse CleanRoom vs Selective CostGatedReuse -> Reuse / PartialRecompute / FullRecompute, enforcing C_lookup + C_validate + C_restore + C_record < C_rerun and mandatory CleanRoom NoReuse for Verifier VMs, fresh-hypothesis branches, and Canary Invalid-Reuse audits) together with the 4-tier Past-Trajectory Reuse & Adaptive VM engine (A-D in docs/SYSTEMS_ENGINEERING.md §6.1), 4-level local rule precedence (L0 Invariant > Operational > Adaptive with auto-expiry on premise/benefit drop > Experimental branch-only), and Hot/Warm/Cold 3-tier retention: (A) VM Prefix Caching, (B) Cross-model Provenance & Premise-Indexed Checkpoints, (C) Hermetic Read-Set Computational Memoization, and (D) Telemetry-Driven Adaptive VM Controller.",
+        "Pass the M05 Decision Test: launch 100 concurrent/queued jobs with fork + suspend + resume, forcibly SIGKILL the lifecycle manager mid-flight, restart and run reconcile(), and prove every job reaches Done or Held with 0 duplicate commits, 0 lost jobs, and 0 leaked resources."
+      ],
+      "completed_at": "2026-12-26T05:06:47Z",
+      "passed_tests": 370
+    },
+    {
+      "id": "M13",
+      "level": "Lv.3",
+      "title": "Dual-Guest Custom VMM: Virtual Interrupt Controller, Per-VM Accounting, Post-Restore Epoch/RNG/Clock Re-Init, and Direct Linux ARM64 + Custom Kernel Boot Without QEMU (V01..V06)",
+      "status": "done",
+      "requirements": [
+        "Define HypervisorBackend trait abstracting macOS Hypervisor.framework (with clean architecture seam for Linux KVM / Android AVF pKVM) and add virtual timer/interrupt injection, per-VM CPU time / peak RAM / MMIO & I/O byte accounting, and selective abnormal VM termination without affecting sibling VMs (V01..V04).",
+        "Implement pre-first-instruction VMGenID nanosecond generation handshake + post-Restore/post-Fork re-initialization (V04, Time/Authority Models, docs/SYSTEMS_ENGINEERING.md §6.2: before a forked or restored guest executes its very first instruction, VMM overwrites fixed shared mailbox/Lv.4 device registers with fresh epoch_id, branch_execution_id, 256-bit hardware RNG seed, and stripped branch authority), Stage-2 Dirty-Page-proportional vm_rewind, and multi-generation CoW chain compaction (1->8->32->128 generations), passing the V06 Decision Test.",
+        "Implement ARM64 Linux Image loader + Flattened Device Tree (FDT DTB generation via dtc / binary FDT builder) + initramfs wiring in crates/ivm-vmm so ivm-vmm boots BOTH (a) our custom #![no_std] ivm-guest-kernel AND (b) a real comparison ARM64 Linux kernel (or real Linux-ABI ELF kernel + initramfs payload) directly on Hypervisor.framework WITHOUT QEMU (V05)."
+      ],
+      "completed_at": "2026-12-26T06:36:07Z",
+      "passed_tests": 430
+    },
+    {
+      "id": "M14",
+      "level": "Lv.4",
+      "title": "Complete 8-Device Governance Bus, PQC+SecureEnclave Attestation, 3-Tier Airgap Topology & Hardware-Backed Oracle Engine (D01..D05)",
+      "status": "done",
+      "requirements": [
+        "Complete the standard virtual I/O suite (Virtual Disk block device, Policy-Controlled Virtual Network/Egress, Virtual Console, Virtual Clock, Virtual RNG, Host-Guest IPC) and all 8 incierge governance virtual devices (Purpose, State, Budget, Capability, Evidence, Verification, Checkpoint, DoneGate) over a versioned protocol-neutral, modality-agnostic pure-binary frame (reusing the 32-byte IVMI binary ABI with zero HTTP/REST/JSON parsers inside Lv.2-Lv.5, supporting TypedBlobRef { sha256, size_bytes, media_type } + CAS/shared-page transfer for binary/media artifacts, and failing closed on unauthorized binary media_type egress per docs/SYSTEMS_ENGINEERING.md §3.5 & §3.7) with malformed/oversized/unknown-version fuzz resilience (D01..D03).",
+        "Define the canonical tamper-proof atomic experience record `ExperienceAtom` (`{ experience_id, parent_id, purpose_id, state: { before_digest, after_digest, delta_digest }, decision: { intent_op, assumptions_digest, policy_version }, execution: { agent_id, branch_id, epoch, duration_us, cost_micro_usd }, verification: { verdict: Pass|Fail|Unmeasurable, oracle_digest, evidence_digest, reason }, reuse: { eligible, scope, invalidation_conditions } }` — recording failed and unmeasurable branches as first-class signed failure knowledge alongside passed branches) and seal every `ExperienceAtom` / Cold Spine / DoneGate receipt with `HardwareSigner` + Post-Quantum Hybrid signatures (docs/SYSTEMS_ENGINEERING.md §3.6, zero mock cloud-TEE code): (a) NIST FIPS 204 ML-DSA-65 + Ed25519 hybrid signature (`ml-dsa-65+ed25519`, failing closed unless both halves verify against NIST FIPS 204 vectors), and (b) physical Apple Silicon Secure Enclave (`CryptoKit.SecureEnclave` non-exportable P-256 hardware key) sealing the signing key material on M1 hardware so no plaintext private key exists on disk.",
+        "Enforce the strict 3-tier VM isolation topology from docs/FOUNDATION_MODELS.md §2: (1) Worker VM (no NIC, mediated VirtioWag/Capability only), (2) Independent Verifier VM (TRUE airgap: zero NIC and zero VirtioWag/external egress device, read-only Frozen Base-Oracle + VirtioTap + DoneGate only), and (3) Management VM.",
+        "Implement the 4 Hardware-Backed Oracles from docs/SYSTEMS_ENGINEERING.md §4 PLUS Executable Historical-Failure Regression Oracles (§6.1-B: replaying frozen pre-failure VmCheckpoints from past race/boundary bugs against candidate patches via vm_fork): Ground-Truth Claim Oracle (cross-checking guest completion claims against hardware VirtioTap exec/syscall digests), vm_fork System-Wide Metamorphic & Differential Oracle at DoneGate, Frozen Base-Oracle Verifier VM (preventing oracle weakening), and VM Conservation/Determinism Self-Oracles.",
+        "Pass the D05 Decision Test (duplicate + delayed stale-Epoch submissions accepted at most once for verified current Epoch; verifier crash/stop yields UNMEASURABLE hold, never PASS; tampering with either the Ed25519 half, the ML-DSA-65 half, or the Secure Enclave hardware seal deterministically fails closed) and record quantitative Host-IPC vs Virtual-Device latency/overhead benchmarks."
+      ],
+      "completed_at": "2026-12-26T07:40:43Z",
+      "passed_tests": 552
+    },
+    {
+      "id": "M15",
+      "level": "Lv.5",
+      "title": "Full Custom ARM64 Guest OS: 4-Level MMU, EL0/EL1 Isolation, Preemptive Multi-Process Scheduler, Syscalls, Crash-Safe FS & In-Guest Agent Compile/Test Execution (G01..G06)",
+      "status": "done",
+      "requirements": [
+        "Separate hardware specifics behind PlatformHal in crates/ivm-guest-kernel and implement physical frame allocator + ARM64 4-level page tables (TTBR0_EL1 / TTBR1_EL1, MAIR_EL1, TCR_EL1, SCTLR_EL1.M=1) enforcing strict W^X, kernel/user separation, and cross-process virtual memory protection (G01, G02).",
+        "Implement EL0 User Mode execution and SVC synchronous syscall ABI (process spawn/wait/exit, memory map, filesystem read/write/fsync, IPC, capability/evidence/done-gate device calls, resource query) with hardware negative controls proving EL0 cannot read/write EL1 kernel memory or another EL0 process's pages (G02).",
+        "Implement timer-interrupt preemptive multi-process scheduler, per-process CPU/RAM/storage quotas, crash isolation (one crashing/infinite-looping EL0 agent process is terminated and recovered while sibling EL0 agent processes continue unharmed), and crash-recoverable journaled/transactional guest filesystem (G03, G04).",
+        "Pass G05 & G06 Final Guest OS Tests on custom ivm-vmm: run a native EL0 Guest Agent + native static custom-SVC-ABI ARM64 assembler/compiler & test runner inside ivm-guest-kernel (general Linux binary compatibility is covered by M08/M13, so M15 compiles real source code into real native ARM64 EL0 machine-code executables targeting ivm-guest-kernel's fixed SVC syscall ABI without mocks) that edits source code in its permitted workspace, compiles/assembles it into an EL0 executable, runs tests in an isolated EL0 process, and submits the artifact digest + evidence through the DoneGate device for independent Verifier VM acceptance, documenting the exact supported/unsupported ABI matrix."
+      ],
+      "completed_at": "2026-12-26T10:42:13Z",
+      "passed_tests": 614
+    },
+    {
+      "id": "M16",
+      "level": "Lv.1-Lv.5",
+      "title": "Management-VM incierge Containment (L0-1..L0-5) & 100-Iteration Asymmetric Rollback Protocol (§1.2 & §4)",
+      "status": "done",
+      "requirements": [
+        "Run the incierge autonomous controller loop inside a dedicated Sibling Management VM (Xen Dom0/DomU-style peer topology on Host Supervisor — NOT nested virtualization inside Management VM, because Apple M1 hardware lacks ARM nested virtualization) supervised by the Host Supervisor: prove Host Supervisor mediates Worker/Verifier VM control requests from Management VM and enforces external Kill Switch, latest Epoch validation, canonical ledger write protection, Management-VM crash regeneration, and rejection of updates from any superseded Management-VM instance (L0-1..L0-5).",
+        "Implement and execute the exact 6-step Asymmetric Rollback verification protocol from docs/DEFINITION_OF_DONE.md §4 across >= 100 full iterations (Snapshot at Epoch 1 -> Advance to Epoch 2 with external irreversible op, budget spend, failed hypothesis record -> Change purpose to Epoch 3 & revoke old capability -> Restore Epoch 2 Snapshot -> Replay old Agent external op & DoneGate submission -> Execute valid Epoch 3 task).",
+        "Prove across all >= 100 iterations: 0 stale artifact adoptions, 0 duplicate external writes, 0 revived capabilities, 0 rolled-back budget deductions, 0 lost failure precedents, and automatic Hold (UNMEASURABLE) when an un-deduplicated external service drops its response."
+      ],
+      "completed_at": "2026-12-26T13:09:32Z",
+      "passed_tests": 648
+    },
+    {
+      "id": "M17",
+      "level": "Systems-Eng",
+      "title": "10,000-Cycle Endurance, 1,000 Snapshot/Restore, >=100 Registered Fault-Injection Scenarios, Property-Based Transitions & Complete V-Model RTM (§5)",
+      "status": "done",
+      "requirements": [
+        "Execute and log 10,000 real VM create/destroy cycles and 1,000 Snapshot/Restore cycles on M1 hardware without excluding any attempt from the denominator, verifying 0 FD leaks, 0 memory leaks, and bounded p50/p95 latencies.",
+        "Pre-register >= 100 distinct fault-injection scenarios in state/fault_catalog.json (specifying fault class, injection point, target component, expected outcome, and recovery deadline across all 12 fault families in docs/DEFINITION_OF_DONE.md §5 and STPA UCA-1..UCA-4) and execute an automated harness proving 100% deadline recovery or fail-closed safe stop/hold, plus >= 1,000 randomized Property-Based State Machine transition sequences verifying budget/epoch/unmeasurable invariants.",
+        "Generate and machine-verify state/traceability_matrix.json linking every single one of the 28 mandatory items (S01..S06, M01..M05, V01..V06, D01..D05, G01..G06) and L0-1..L0-5 to its implementation symbol, positive test, and falsification negative control (0 missing links)."
+      ],
+      "completed_at": "2026-12-26T14:54:54Z",
+      "passed_tests": 674
+    },
+    {
+      "id": "M18",
+      "level": "Defense-Bench",
+      "title": "A/B/C/D 4-System Comparative Experiment (§6) & Dual-CVP Defensive Fuzzing / Miri / Hardware Boundary Campaign",
+      "status": "done",
+      "requirements": [
+        "Implement and execute the controlled A/B/C/D comparative benchmark harness from docs/DEFINITION_OF_DONE.md §6 under identical tasks, inputs, budgets, and injected faults: (A) Existing VM (Virtualization.framework/QEMU) + incierge, (B) Process/Container Agent Substrate + incierge, (C) Custom ivm-vmm + Linux/POSIX guest + incierge, (D) Custom ivm-vmm + Custom ivm-guest-kernel + Lv.4 Devices + incierge (including IPC vs Lv.4 Virtual-Device ablation).",
+        "Measure and emit reproducible JSON + Markdown tables for p50/p95/p99/max boot & restore latency, idle/suspended RAM, verified outcome rate, Fork/Rewind external MCP/A2A duplicate side-effect rate, secret exposure count, boundary bypass resistance, cost per verified outcome, the multidimensional scaling & lineage-depth matrix (post-Fork first-write CoW page-fault latency, 1->8->32->128 generation chain depth, Guest RAM 16MiB..1GiB+, Fork fan-out 1..128, dirty ratios 0%..100%), AND the 6 Reuse Governance Metrics (State Reuse Rate, Computation Reuse Rate, Repeated Failure Rate, Invalid Reuse Rate == 0% against CleanRoom NoReuse canary, Net Cost Savings, and Time to Verified Result across repeated runs on fixed hardware/model).",
+        "Create fuzz/ crate targets and run bounded coverage-guided cargo-fuzz (libFuzzer + ASan) campaigns + `cargo +nightly miri test` across pure-Rust unsafe rings, page-table/frame allocators, ELF/FDT loaders, MMIO/ESR_EL2 syndrome decoders, and WAG/frame parsers, plus shared-memory Double-Fetch (TOCTOU) parallel stress tests, fixing any discovered UB, panic, or boundary defect until 0 defects remain under both claude and codex CVP defensive audits."
+      ],
+      "completed_at": "2026-12-28T13:50:46Z",
+      "passed_tests": 1766
+    }
+  ]
+}

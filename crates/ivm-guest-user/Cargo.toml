@@ -1,0 +1,55 @@
+[package]
+name = "ivm-guest-user"
+description = "Programs for the guest OS: a compiler, a test runner, an agent, and what tests need"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Incierge Open Source Authors"]
+repository = "https://github.com/incierge-labs/incierge-vm"
+publish = false
+
+# Built for `aarch64-unknown-none`, like the guest kernels, so it is not in the workspace.
+# Tests on the host use the compiler from the library.
+[workspace]
+
+[dependencies]
+ivm-guest-kernel = { path = "../ivm-guest-kernel" }
+
+[lib]
+name = "ivm_guest_user"
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "init"
+test = false
+bench = false
+
+[[bin]]
+name = "agent"
+test = false
+bench = false
+
+[[bin]]
+name = "cc"
+test = false
+bench = false
+
+[[bin]]
+name = "testrun"
+test = false
+bench = false
+
+[[bin]]
+name = "probe"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

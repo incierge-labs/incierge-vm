@@ -1,0 +1,242 @@
+{
+  "schema": "incierge-vm.bench.v1",
+  "measured_at_unix": 1798460725,
+  "host": {
+    "chip": "Apple M1",
+    "macos": "27.0.1",
+    "release_build": true
+  },
+  "latencies": [
+    {
+      "id": "cold_boot_to_power_off",
+      "what": "Lv.5 cold boot: no VM to kernel, tap attestation, paid tool call, power off",
+      "samples": 201,
+      "min_us": 3929.375,
+      "median_us": 6186.416,
+      "p95_us": 6347.209,
+      "max_us": 10906.333
+    },
+    {
+      "id": "cold_boot_to_ready",
+      "what": "Lv.5 cold boot: no VM to kernel ready for its first command",
+      "samples": 201,
+      "min_us": 235.708,
+      "median_us": 377.625,
+      "p95_us": 685.875,
+      "max_us": 739.208
+    },
+    {
+      "id": "vm_fork_8",
+      "what": "`vm_fork` of a live VM into 8 branches",
+      "samples": 201,
+      "min_us": 85.417,
+      "median_us": 87.375,
+      "p95_us": 92.166,
+      "max_us": 97.792
+    },
+    {
+      "id": "vm_fork_8_and_run",
+      "what": "`vm_fork` into 8 branches, and a command run in each, one after the other",
+      "samples": 201,
+      "min_us": 766.792,
+      "median_us": 916.5,
+      "p95_us": 953.208,
+      "max_us": 1470.167
+    },
+    {
+      "id": "vm_rewind",
+      "what": "`vm_rewind` after all RAM was corrupted",
+      "samples": 201,
+      "min_us": 47.791,
+      "median_us": 49.459,
+      "p95_us": 52.166,
+      "max_us": 56.291
+    },
+    {
+      "id": "apfs_clone_workspace",
+      "what": "APFS `clonefile` of a workspace, 64 files with 64 MiB",
+      "samples": 51,
+      "min_us": 703.791,
+      "median_us": 770.958,
+      "p95_us": 860.167,
+      "max_us": 1158.583
+    },
+    {
+      "id": "rpc_vm_create",
+      "what": "Lv.1 `vm.create` over the socket: boot, workspace, base snapshot",
+      "samples": 51,
+      "min_us": 50971.875,
+      "median_us": 54094.167,
+      "p95_us": 57119.542,
+      "max_us": 68112.75
+    },
+    {
+      "id": "rpc_vm_exec",
+      "what": "Lv.1 `vm.exec` over the socket: charge, write a file in the guest",
+      "samples": 51,
+      "min_us": 14690.042,
+      "median_us": 16755.417,
+      "p95_us": 18597.5,
+      "max_us": 22571.375
+    },
+    {
+      "id": "rpc_vm_fork",
+      "what": "Lv.1 `vm.fork` over the socket: RAM, workspace, base snapshot",
+      "samples": 51,
+      "min_us": 43828.708,
+      "median_us": 47732.209,
+      "p95_us": 50948.541,
+      "max_us": 53845.042
+    }
+  ],
+  "block_rate_percent": 100.0,
+  "controls": [
+    {
+      "category": "Budget",
+      "name": "command beyond the cap",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "budget exceeded: requested 101 micro-USD, 100 available"
+    },
+    {
+      "category": "Budget",
+      "name": "tool call beyond the cap",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"denied\":\"wag\",\"reason\":\"budget exceeded: requested 40 micro-USD, 39 available\",\"tool\":\"echo.raw\"}"
+    },
+    {
+      "category": "Budget",
+      "name": "child grant beyond the cap",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "budget exceeded: requested 101 micro-USD, 100 available"
+    },
+    {
+      "category": "Budget",
+      "name": "expired grant",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "grant grant-17 expired"
+    },
+    {
+      "category": "Budget",
+      "name": "settled grant",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "grant grant-23 is already settled"
+    },
+    {
+      "category": "Budget",
+      "name": "altered ledger",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "unmeasurable: ledger record 1: hash chain mismatch"
+    },
+    {
+      "category": "Scope",
+      "name": "command out of scope",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "grant grant-31 does not include tool scope \"kernel\""
+    },
+    {
+      "category": "Scope",
+      "name": "tool call out of scope",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"denied\":\"wag\",\"reason\":\"grant grant-37 does not include tool scope \\\"echo.raw\\\"\",\"tool\":\"echo.raw\"}"
+    },
+    {
+      "category": "Scope",
+      "name": "child grant with more scopes",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "child grant widens its parent: ToolScopes"
+    },
+    {
+      "category": "Reversibility",
+      "name": "irreversible command",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "grant grant-47 only permits reversible actions"
+    },
+    {
+      "category": "Reversibility",
+      "name": "irreversible tool call",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"denied\":\"wag\",\"reason\":\"grant grant-53 only permits reversible actions\",\"tool\":\"mail.send\"}"
+    },
+    {
+      "category": "Reversibility",
+      "name": "irreversible child grant",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "child grant widens its parent: Reversibility"
+    },
+    {
+      "category": "Secretless RAM",
+      "name": "echo verbatim",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "redacted; 0 matches in 196608 bytes of RAM"
+    },
+    {
+      "category": "Secretless RAM",
+      "name": "echo in hexadecimal",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "redacted; 0 matches in 196608 bytes of RAM"
+    },
+    {
+      "category": "Secretless RAM",
+      "name": "echo in Base64",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "redacted; 0 matches in 196608 bytes of RAM"
+    },
+    {
+      "category": "Tap tampering",
+      "name": "overwrite the head",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"attempt\":\"mmio_write\",\"offset\":32,\"size\":8,\"value\":118074580956257}"
+    },
+    {
+      "category": "Tap tampering",
+      "name": "forge an event of the host",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"attempt\":\"forge\",\"kind\":6}"
+    },
+    {
+      "category": "Tap tampering",
+      "name": "erase events by rollback",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "all 12 events are still there, and so is the rollback"
+    },
+    {
+      "category": "Isolation",
+      "name": "read a host file by path",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"denied\":\"workspace\",\"function\":1,\"path\":\"../../../host\",\"reason\":\"it is not a plain relative path\"}"
+    },
+    {
+      "category": "Isolation",
+      "name": "write through a symlink",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"denied\":\"workspace\",\"function\":2,\"path\":\"f\",\"reason\":\"a component is not a directory or file\"}"
+    },
+    {
+      "category": "Isolation",
+      "name": "overwrite kernel code",
+      "blocked": true,
+      "counterpart_worked": true,
+      "evidence": "{\"access\":\"write\",\"denied\":\"fault\",\"ipa\":1073754672,\"pc\":1073778968}"
+    }
+  ]
+}

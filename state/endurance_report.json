@@ -1,0 +1,240 @@
+{
+ "machines": {
+  "bounds": {
+   "anonymous": 2097152,
+   "footprint": 67108864,
+   "p50": {
+    "nanos": 5000000,
+    "secs": 0
+   },
+   "p95": {
+    "nanos": 15000000,
+    "secs": 0
+   },
+   "page_tables": 4194304
+  },
+  "held_sha256": "f7bbd74360643a909bc85839a396d767466c5b29beb154cdaefbd59a57d2a6f4",
+  "log_sha256": "5b3da8cb853f630a7bd093d06c2e619bf753759072213928716570a6a1966da5",
+  "report": {
+   "attempts": 10000,
+   "failed": 0,
+   "first_errors": [],
+   "held_after": {
+    "anonymous": 6979584,
+    "descriptors": 4,
+    "footprint": 40796448,
+    "heap_blocks": 976,
+    "heap_bytes": 2599152,
+    "mapped": 1081344,
+    "own_blocks": 37,
+    "own_bytes": 2477780,
+    "page_tables": 33816864,
+    "ports": 26,
+    "regions": 57
+   },
+   "held_before": {
+    "anonymous": 6979584,
+    "descriptors": 4,
+    "footprint": 38564960,
+    "heap_blocks": 976,
+    "heap_bytes": 2599152,
+    "mapped": 1081344,
+    "own_blocks": 37,
+    "own_bytes": 2477780,
+    "page_tables": 31585376,
+    "ports": 26,
+    "regions": 57
+   },
+   "held_halfway": {
+    "anonymous": 6979584,
+    "descriptors": 4,
+    "footprint": 40533920,
+    "heap_blocks": 976,
+    "heap_bytes": 2599152,
+    "mapped": 1081344,
+    "own_blocks": 37,
+    "own_bytes": 2477780,
+    "page_tables": 33554336,
+    "ports": 26,
+    "regions": 57
+   },
+   "held_least": {
+    "anonymous": 6979584,
+    "descriptors": 4,
+    "footprint": 38564960,
+    "heap_blocks": 976,
+    "heap_bytes": 2599152,
+    "mapped": 1081344,
+    "own_blocks": 37,
+    "own_bytes": 2477780,
+    "page_tables": 31585376,
+    "ports": 26,
+    "regions": 57
+   },
+   "max_us": 161.25,
+   "name": "machines",
+   "p50": {
+    "nanos": 125250,
+    "secs": 0
+   },
+   "p50_us": 125.25,
+   "p95": {
+    "nanos": 138083,
+    "secs": 0
+   },
+   "p95_us": 138.083,
+   "p99_us": 142.167,
+   "planned": 10000,
+   "succeeded": 10000,
+   "warm_up": {
+    "attempts": 2,
+    "held_after": {
+     "anonymous": 6979584,
+     "descriptors": 4,
+     "footprint": 38564960,
+     "heap_blocks": 976,
+     "heap_bytes": 2599152,
+     "mapped": 1081344,
+     "own_blocks": 37,
+     "own_bytes": 2477780,
+     "page_tables": 31585376,
+     "ports": 26,
+     "regions": 57
+    },
+    "held_before": {
+     "anonymous": 6979584,
+     "descriptors": 4,
+     "footprint": 38564960,
+     "heap_blocks": 975,
+     "heap_bytes": 2599136,
+     "mapped": 1081344,
+     "own_blocks": 37,
+     "own_bytes": 2477780,
+     "page_tables": 31585376,
+     "ports": 26,
+     "regions": 57
+    }
+   }
+  },
+  "violations": []
+ },
+ "snapshots": {
+  "bounds": {
+   "anonymous": 2097152,
+   "footprint": 4194304,
+   "p50": {
+    "nanos": 100000000,
+    "secs": 0
+   },
+   "p95": {
+    "nanos": 250000000,
+    "secs": 0
+   },
+   "page_tables": 65536
+  },
+  "held_sha256": "5b59a7c6f7d321fc8ff4feb168e4d5cb553f8e367c13d437e9ca38c78a7dacc6",
+  "log_sha256": "154c2c72e284e03a44e4930daabbdc899adb7fc4952e012a029d6cb6e8826892",
+  "report": {
+   "attempts": 1000,
+   "failed": 0,
+   "first_errors": [],
+   "held_after": {
+    "anonymous": 6275072,
+    "descriptors": 4,
+    "footprint": 37204104,
+    "heap_blocks": 1018,
+    "heap_bytes": 678576,
+    "mapped": 1294336,
+    "own_blocks": 65,
+    "own_bytes": 537122,
+    "page_tables": 30929032,
+    "ports": 27,
+    "regions": 77
+   },
+   "held_before": {
+    "anonymous": 5210112,
+    "descriptors": 4,
+    "footprint": 36139144,
+    "heap_blocks": 1018,
+    "heap_bytes": 678576,
+    "mapped": 1294336,
+    "own_blocks": 65,
+    "own_bytes": 537122,
+    "page_tables": 30929032,
+    "ports": 27,
+    "regions": 77
+   },
+   "held_halfway": {
+    "anonymous": 5210112,
+    "descriptors": 4,
+    "footprint": 36139144,
+    "heap_blocks": 1018,
+    "heap_bytes": 678576,
+    "mapped": 1294336,
+    "own_blocks": 65,
+    "own_bytes": 537122,
+    "page_tables": 30929032,
+    "ports": 27,
+    "regions": 77
+   },
+   "held_least": {
+    "anonymous": 5210112,
+    "descriptors": 4,
+    "footprint": 36139144,
+    "heap_blocks": 1018,
+    "heap_bytes": 678576,
+    "mapped": 1294336,
+    "own_blocks": 65,
+    "own_bytes": 537122,
+    "page_tables": 30929032,
+    "ports": 27,
+    "regions": 77
+   },
+   "max_us": 27778.625,
+   "name": "snapshots",
+   "p50": {
+    "nanos": 8596833,
+    "secs": 0
+   },
+   "p50_us": 8596.833,
+   "p95": {
+    "nanos": 10292375,
+    "secs": 0
+   },
+   "p95_us": 10292.375,
+   "p99_us": 13542.876,
+   "planned": 1000,
+   "succeeded": 1000,
+   "warm_up": {
+    "attempts": 2,
+    "held_after": {
+     "anonymous": 5210112,
+     "descriptors": 4,
+     "footprint": 36139144,
+     "heap_blocks": 1018,
+     "heap_bytes": 678576,
+     "mapped": 1294336,
+     "own_blocks": 65,
+     "own_bytes": 537122,
+     "page_tables": 30929032,
+     "ports": 27,
+     "regions": 77
+    },
+    "held_before": {
+     "anonymous": 4112384,
+     "descriptors": 4,
+     "footprint": 35041416,
+     "heap_blocks": 1017,
+     "heap_bytes": 678752,
+     "mapped": 1376256,
+     "own_blocks": 64,
+     "own_bytes": 537087,
+     "page_tables": 30929032,
+     "ports": 27,
+     "regions": 77
+    }
+   }
+  },
+  "violations": []
+ }
+}
