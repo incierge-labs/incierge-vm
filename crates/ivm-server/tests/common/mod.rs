@@ -256,9 +256,12 @@ impl Host {
                     offset: 0,
                     required: b"good".into(),
                     historical_failure: b"bad".into(),
+                    workspace_pins: Default::default(),
+                    artifact_path: None,
                 },
             }),
             verifier: Some(Arc::new(Judge)),
+            ..Config::default()
         };
         let layout = Layout::beside(ledger.path());
         let service = Service::open(Box::new(backend), ledger.clone(), layout, config)?;

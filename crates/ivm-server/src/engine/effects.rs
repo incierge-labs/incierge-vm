@@ -847,6 +847,7 @@ impl Engine {
                     op_id: op_id.into(),
                 };
                 let reason = "another agent has sent a result";
+                self.submission_record(c, &task, &op.execution, artifact)?;
                 c.submit(&mut task, &op.execution, artifact, source, reason)?;
             }
             // One that has only existed for its VMs is not for others. It stays what it is as

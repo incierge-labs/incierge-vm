@@ -61,6 +61,12 @@ impl Board {
         &self.output
     }
 
+    /// Remove the retained prefix. A lossless reader stops the vCPU in
+    /// Handler::sent before the next byte would exceed the retention cap.
+    pub fn drain_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.output)
+    }
+
     /// Send something to the guest through the serial port. Fails if the guest has
     /// left too much unread.
     pub fn send(&mut self, bytes: &[u8]) -> Result<()> {
@@ -145,6 +151,37 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drained_uart_is_lossless_and_undrained_uart_is_bounded() {
+        let bytes: Vec<_> = (0..(2 * MAX_OUTPUT + 321)).map(|i| i as u8).collect();
+        for drain in [false, true] {
+            let mut board = Board::default();
+            let mut received = Vec::new();
+            for &b in &bytes {
+                board
+                    .mmio_write(serial::BASE, 1, b.into(), |out| {
+                        assert!(out.len() <= MAX_OUTPUT)
+                    })
+                    .unwrap();
+                if drain && board.output().len() == MAX_OUTPUT {
+                    received.extend(board.drain_output());
+                }
+            }
+            received.extend(board.drain_output());
+            let expected = if drain {
+                &bytes[..]
+            } else {
+                &bytes[..MAX_OUTPUT]
+            };
+            assert_eq!(received.len(), expected.len());
+            assert_eq!(
+                ivm_proto::Sha256Digest::of(&received),
+                ivm_proto::Sha256Digest::of(expected)
+            );
+            assert!(board.output().is_empty());
+        }
+    }
 
     #[test]
     fn serial_interrupt_is_consistent_even_if_the_output_callback_unwinds() {

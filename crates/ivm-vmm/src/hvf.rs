@@ -125,6 +125,59 @@ impl HvfVcpu {
 }
 
 impl VcpuBackend for HvfVcpu {
+    fn configure_features(&mut self) -> Result<crate::CpuFeatures> {
+        use sys::{ID_AA64PFR1_EL1, PFR1_SME};
+        let read = |reg| {
+            let mut value = 0;
+            // SAFETY: the live vCPU belongs to this thread and value is writable.
+            check("hv_vcpu_get_sys_reg", unsafe {
+                sys::hv_vcpu_get_sys_reg(self.id, reg, &mut value)
+            })?;
+            Ok(value)
+        };
+        let optional = |reg| match read(reg) {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::Hypervisor {
+                status: HvStatus::UNSUPPORTED | HvStatus::BAD_ARGUMENT,
+                ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let pfr1 = read(ID_AA64PFR1_EL1)?;
+        if pfr1 & PFR1_SME != 0 {
+            // SAFETY: the vCPU is live and has never run. Some HVF releases
+            // expose the register read-only. Always record actual readback.
+            let status =
+                unsafe { sys::hv_vcpu_set_sys_reg(self.id, ID_AA64PFR1_EL1, pfr1 & !PFR1_SME) };
+            match check("hv_vcpu_set_sys_reg", status) {
+                Ok(())
+                | Err(Error::Hypervisor {
+                    status: HvStatus::UNSUPPORTED | HvStatus::BAD_ARGUMENT | HvStatus::DENIED,
+                    ..
+                }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Encodings from hv_vcpu_types.h. Some of these are SDK 27 additions.
+        Ok(crate::CpuFeatures {
+            id_aa64pfr0_el1: read(0xc020)?,
+            id_aa64pfr1_el1: read(ID_AA64PFR1_EL1)?,
+            id_aa64pfr2_el1: optional(0xc022)?,
+            id_aa64isar: [Some(read(0xc030)?), Some(read(0xc031)?), optional(0xc032)?],
+            id_aa64mmfr: [
+                Some(read(0xc038)?),
+                Some(read(0xc039)?),
+                Some(read(0xc03a)?),
+                optional(0xc03b)?,
+                optional(0xc03c)?,
+            ],
+            id_aa64dfr: [Some(read(0xc028)?), Some(read(0xc029)?)],
+            id_aa64smfr0_el1: optional(0xc025)?,
+            id_aa64zfr0_el1: optional(0xc024)?,
+            sme_state: self.sme_state()?.is_some(),
+        })
+    }
+
     fn kicker(&self) -> Kicker {
         let kickable = Arc::clone(&self.kickable);
         Box::new(move || {
@@ -323,6 +376,8 @@ mod tests {
 
     #[test]
     fn ticks_convert_without_overflow() {
+        assert_eq!(HvfVcpu::ticks_to_ns(0), 0);
+        assert_eq!(HvfVcpu::ns_to_ticks(0), 0);
         let second = HvfVcpu::ns_to_ticks(1_000_000_000);
         assert!(HvfVcpu::ticks_to_ns(second).abs_diff(1_000_000_000) < 100);
         assert_eq!(scale(u64::MAX, 125, 3), u64::MAX);

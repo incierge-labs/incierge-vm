@@ -147,6 +147,33 @@ pub fn power_off() {
 #[cfg(not(target_os = "linux"))]
 pub fn power_off() {}
 
+/// Reconcile wall time at the host's ready barrier. The monotonic sample
+/// remains entirely under the kernel's virtual timer discipline.
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_clock(unix_ns: u64) -> std::io::Result<(u64, u64)> {
+    use rustix::time::{ClockId, Timespec, clock_gettime, clock_settime};
+    use std::time::Duration;
+    let invalid = || std::io::Error::other("unrepresentable wall or monotonic time");
+    if !is_pid1() || unix_ns == 0 {
+        return Err(invalid());
+    }
+    let wall = Timespec::try_from(Duration::from_nanos(unix_ns)).map_err(|_| invalid())?;
+    clock_settime(ClockId::Realtime, wall)?;
+    let read = |id| {
+        Duration::try_from(clock_gettime(id))
+            .map_err(|_| invalid())?
+            .as_nanos()
+            .try_into()
+            .map_err(|_| invalid())
+    };
+    Ok((read(ClockId::Realtime)?, read(ClockId::Monotonic)?))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sync_clock(_: u64) -> std::io::Result<(u64, u64)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

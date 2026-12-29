@@ -367,6 +367,11 @@ unsafe fn query_pages(address: *const c_void, len: usize) -> Result<Vec<i32>> {
             &mut count,
         )
     })?;
+    if count != dispositions.len() as u64 {
+        return Err(Error::InvalidCheckpoint(
+            "incomplete Mach page query".into(),
+        ));
+    }
     Ok(dispositions)
 }
 

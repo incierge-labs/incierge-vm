@@ -14,12 +14,15 @@
 //! and whatever has an effect outside is recorded before it is done.
 
 mod court;
-pub use court::{CourtPolicy, CourtRunner};
+pub use court::{CourtPolicy, CourtRunner, frozen_oracle};
 mod effects;
 mod experience;
+mod handoff;
 mod intents;
 pub mod model;
+mod recorder;
 mod recovery;
+mod reuse;
 mod tasks;
 mod views;
 mod vms;
@@ -54,12 +57,28 @@ pub use vms::{NewVm, VmError};
 pub type Refusable<T> = Result<T, ActionableRefusal>;
 
 /// What the host lends to agents. Everything else is in the control directory.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Config {
+    pub cas_max_bytes: u64,
+    pub flight_retention_ms: u64,
+    pub recording_secrets: Vec<ivm_devices::Secret>,
     pub capabilities: Vec<Arc<dyn Capability>>,
     /// Without one, nothing can be verified, and so nothing can be committed.
     pub court: Option<CourtRunner>,
     pub verifier: Option<Arc<dyn Verifier>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            flight_retention_ms: crate::cas::DEFAULT_FLIGHT_RETENTION_MS,
+            cas_max_bytes: crate::cas::DEFAULT_MAX_BYTES,
+            recording_secrets: Vec::new(),
+            capabilities: Vec::new(),
+            verifier: None,
+            court: None,
+        }
+    }
 }
 
 /// Who makes a request.
@@ -94,6 +113,10 @@ impl Layout {
         self.0.join("spine")
     }
 
+    pub fn cas(&self) -> PathBuf {
+        self.0.join("cas")
+    }
+
     pub fn artifacts(&self) -> PathBuf {
         self.0.join("artifacts")
     }
@@ -113,6 +136,9 @@ pub struct Engine {
     spine: Spine,
     ledger: WagLedger,
     artifacts: Artifacts,
+    cas: crate::cas::Cas,
+    staged_scratch: Mutex<u64>,
+    flight_retention_ms: u64,
     backend: Arc<dyn SandboxBackend>,
     capabilities: BTreeMap<CapabilityId, Arc<dyn Capability>>,
     court: Option<CourtRunner>,
@@ -178,7 +204,12 @@ impl Engine {
         ledger: WagLedger,
         config: Config,
     ) -> Refusable<Arc<Self>> {
-        resume_restore(&layout, ledger.path())?;
+        let spine = Self::open_spine(&layout, &ledger)?;
+        Self::with_spine(layout, backend, ledger, config, spine)
+    }
+
+    pub(crate) fn open_spine(layout: &Layout, ledger: &WagLedger) -> Refusable<Spine> {
+        resume_restore(layout, ledger.path())?;
         let io = |e: io::Error| {
             ActionableRefusal::unmeasurable(format!("{}: {e}", layout.dir().display()))
         };
@@ -195,8 +226,29 @@ impl Engine {
             // Never falls back to a new one, which would forget everything.
             Spine::open(layout.spine())?
         };
+        Ok(spine)
+    }
+
+    pub(crate) fn with_spine(
+        layout: Layout,
+        backend: Arc<dyn SandboxBackend>,
+        ledger: WagLedger,
+        config: Config,
+        spine: Spine,
+    ) -> Refusable<Arc<Self>> {
+        if let Some(court) = &config.court {
+            court.policy.validate()?;
+        }
+        let io = |e: io::Error| {
+            ActionableRefusal::unmeasurable(format!("{}: {e}", layout.dir().display()))
+        };
         let token = operator_token(&layout.operator_token()).map_err(io)?;
         let artifacts = Artifacts::open(layout.artifacts()).map_err(io)?;
+        let mut secrets = config.recording_secrets;
+        if let Ok(secret) = ivm_devices::Secret::new(token.as_bytes()) {
+            secrets.push(secret);
+        }
+        let cas = crate::cas::Cas::open(layout.cas(), config.cas_max_bytes, secrets)?;
         let mut capabilities = BTreeMap::new();
         for capability in config.capabilities {
             let info = capability.info();
@@ -217,6 +269,9 @@ impl Engine {
             spine,
             ledger,
             artifacts,
+            cas,
+            staged_scratch: Default::default(),
+            flight_retention_ms: config.flight_retention_ms,
             backend,
             capabilities,
             court: config.court,
@@ -780,6 +835,9 @@ impl<'a, 'b> Change<'a, 'b> {
         }
         self.put_task(task)?;
         if next.is_final() {
+            let finalized_ms = crate::state::since_epoch().as_millis() as u64;
+            self.tx
+                .put(stream::FINALIZED_MS, task.id.as_str(), &finalized_ms)?;
             // Effects of a task that is over do not need the grants any more that they were
             // asked for under, whoever has derived those.
             self.close_derived(&task.id)?;
@@ -794,8 +852,10 @@ fn not_found(why: String) -> ActionableRefusal {
 
 /// Check that every row is one that this program understands.
 pub(crate) fn check_rows(spine: &Spine) -> Refusable<()> {
+    spine.transact(|tx| tx.flights().map(drop))?;
     spine.list::<AgentBinding>(stream::AGENT)?;
     spine.list::<Task>(stream::TASK)?;
+    spine.list::<u64>(stream::FINALIZED_MS)?;
     spine.list::<Schedule>(stream::SCHEDULE)?;
     spine.list::<VmRow>(stream::VM)?;
     spine.list::<SnapshotRow>(stream::SNAPSHOT)?;
@@ -805,6 +865,8 @@ pub(crate) fn check_rows(spine: &Spine) -> Refusable<()> {
     spine.list::<Operation>(stream::OPERATION)?;
     spine.list::<Submission>(stream::SUBMISSION)?;
     spine.list::<ExperienceRow>(stream::EXPERIENCE)?;
+    spine.list::<ReuseDecisionRecord>(stream::REUSE)?;
+    spine.list::<Handoff>(stream::HANDOFF)?;
     spine.list::<Sealed<Receipt>>(stream::RECEIPT)?;
     spine.list::<TokenReservation>(stream::TOKENS)?;
     spine.list::<GrantRow>(stream::GRANT)?;
@@ -823,6 +885,7 @@ pub(crate) fn refusal_of(error: &BackendError) -> ActionableRefusal {
         BackendError::VmNotFound(_) | BackendError::SnapshotNotFound(_) => RefusalCode::NotFound,
         BackendError::VmExists(_) => RefusalCode::AlreadyExists,
         BackendError::InvalidRequest(_) => RefusalCode::InvalidRequest,
+        BackendError::ResourceExhausted(_) => RefusalCode::ResourceExhausted,
         BackendError::Wag(e) => return e.into(),
         BackendError::Uncommitted(_) => RefusalCode::UncommittedBranch,
         BackendError::Halted => RefusalCode::KillSwitchEngaged,

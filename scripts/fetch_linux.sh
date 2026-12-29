@@ -15,7 +15,7 @@ VERSION=6.1.155
 SHA256=e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
 URL="https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/aarch64/vmlinux-$VERSION"
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)/target/linux"
+DIR="${CARGO_TARGET_DIR:-$(cd "$(dirname "$0")/.." && pwd)/target}/linux"
 FILE="$DIR/vmlinux-$VERSION"
 
 matches() {

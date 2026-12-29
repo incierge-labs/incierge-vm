@@ -5,7 +5,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 
 use ivm_assurance::catalog::Outcome;
 use ivm_assurance::harness::{Injector, Probe};
@@ -38,12 +37,10 @@ pub const INJECTORS: &[(&str, Injector)] = &[
 ];
 
 /// A volume of 24 MiB, for as long as this lives.
-pub struct Volume {
+struct Volume {
     device: String,
     dir: TempDir,
 }
-
-static MOUNTED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn hdiutil(args: &[&str]) -> String {
     let done = Command::new("/usr/bin/hdiutil")
@@ -55,7 +52,7 @@ fn hdiutil(args: &[&str]) -> String {
 }
 
 impl Volume {
-    pub fn mount() -> Self {
+    fn mount() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("volume.dmg");
         let point = dir.path().join("volume");
@@ -66,14 +63,12 @@ impl Volume {
         ]);
         let output = hdiutil(&["attach", "-nobrowse", "-mountpoint", point, image]);
         let device = output.split_whitespace().next().unwrap().to_owned();
-        *MOUNTED.lock().unwrap() = Some(point.into());
         Self { device, dir }
     }
 }
 
 impl Drop for Volume {
     fn drop(&mut self) {
-        MOUNTED.lock().unwrap_or_else(|e| e.into_inner()).take();
         let detached = Command::new("/usr/bin/hdiutil")
             .args(["detach", "-quiet", "-force", &self.device])
             .status();
@@ -84,10 +79,28 @@ impl Drop for Volume {
     }
 }
 
-/// A new directory on the small disk.
-fn small() -> TempDir {
-    let mounted = MOUNTED.lock().unwrap().clone();
-    tempfile::tempdir_in(mounted.expect("the volume is mounted")).unwrap()
+/// Each worker owns its mount. A late worker can only fill (or detach) its own disk.
+/// Bind the volume first so its directory is dropped before detaching.
+fn small() -> (Volume, TempDir) {
+    let volume = Volume::mount();
+    let dir = tempfile::tempdir_in(volume.dir.path().join("volume")).unwrap();
+    (volume, dir)
+}
+
+#[test]
+fn a_full_disk_cannot_exhaust_the_next_scenario() {
+    let (_first, old) = small();
+    let ballast = Ballast::fill(old.path());
+    let write = |dir: &TempDir| fs::write(dir.path().join("probe"), vec![9; 1 << 20]);
+    assert_eq!(write(&old).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    let (_next, fresh) = small();
+    write(&fresh).unwrap();
+    assert_eq!(
+        fs::read(fresh.path().join("probe")).unwrap(),
+        vec![9; 1 << 20]
+    );
+    drop(ballast);
+    write(&old).unwrap();
 }
 
 /// Takes all that is left on the disk, until it is dropped.
@@ -139,7 +152,7 @@ fn grant() -> WagGrant {
 }
 
 fn ledger_full(p: &mut Probe) {
-    let dir = small();
+    let (_volume, dir) = small();
     let ledger = WagLedger::create(dir.path().join("wag.jsonl")).unwrap();
     ledger.issue_root(grant(), 0).unwrap();
     let ballast = Ballast::fill(dir.path());
@@ -161,7 +174,7 @@ fn ledger_full(p: &mut Probe) {
 }
 
 fn journal_full(p: &mut Probe) {
-    let dir = small();
+    let (_volume, dir) = small();
     let path = dir.path().join("journal");
     let journal = Journal::open::<u64>(&path).unwrap().journal;
     let ballast = Ballast::fill(dir.path());
@@ -186,7 +199,7 @@ fn journal_full(p: &mut Probe) {
 }
 
 fn gate_full(p: &mut Probe) {
-    let dir = small();
+    let (_volume, dir) = small();
     let task = Task::at(dir.path().to_owned(), dir);
     // These are there before the disk is full.
     let candidates: Vec<_> = (0..200).map(|_| task.candidate("good")).collect();
@@ -216,7 +229,7 @@ fn gate_full(p: &mut Probe) {
 }
 
 fn blobs_full(p: &mut Probe) {
-    let dir = small();
+    let (_volume, dir) = small();
     let store = BlobStore::open(dir.path().join("blobs")).unwrap();
     let contents = vec![7; 1 << 20];
     let ballast = Ballast::fill(dir.path());
@@ -237,7 +250,7 @@ fn blobs_full(p: &mut Probe) {
 
 fn snapshot_full(p: &mut Probe) {
     let _guard = exclusive();
-    let dir = small();
+    let (_volume, dir) = small();
     let vm = vm_with(guest::power_off());
     // Contents that take room, unlike zeros.
     let address = guest::RAM + 0x8000;
@@ -271,7 +284,7 @@ fn snapshot_full(p: &mut Probe) {
 }
 
 fn workspace_full(p: &mut Probe) {
-    let dir = small();
+    let (_volume, dir) = small();
     let workspace = Workspace::open(dir.path()).unwrap();
     workspace.replace("file", b"before").unwrap();
     let ballast = Ballast::fill(dir.path());
@@ -290,7 +303,7 @@ fn workspace_full(p: &mut Probe) {
 }
 
 fn results_full(p: &mut Probe) {
-    let dir = small();
+    let (_volume, dir) = small();
     let sink = Sink::open(dir.path().join("results")).unwrap();
     let id = TaskId::new("a").unwrap();
     let result = [7; 1 << 20];

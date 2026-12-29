@@ -190,3 +190,27 @@ mod tests {
         assert!(Reader::new(b"\x01\0\0\0\xff").text(9).is_err());
     }
 }
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(16)]
+fn bounded_field_roundtrip() {
+    let body: [u8; 8] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n <= body.len());
+    let field = Writer::new().bytes(&body[..n]).finish();
+    assert_eq!(field.len(), n + 4);
+    assert_eq!(&field[..4], &(n as u32).to_le_bytes());
+    let mut reader = Reader::new(&field);
+    assert_eq!(reader.bytes(n).unwrap(), &body[..n]);
+    assert!(reader.finish().is_ok());
+
+    let cut: usize = kani::any();
+    kani::assume(cut < field.len());
+    assert!(Reader::new(&field[..cut]).bytes(n).is_err());
+    if n > 0 {
+        assert!(Reader::new(&field).bytes(n - 1).is_err());
+    }
+    kani::cover!(n == 0 && cut == 3, "short prefix");
+    kani::cover!(n == body.len() && cut == 11, "last payload byte missing");
+}

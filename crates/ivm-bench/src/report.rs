@@ -210,6 +210,20 @@ mod tests {
     }
 
     #[test]
+    fn samples_within_one_counter_tick_remain_zero_and_finite() {
+        let l = Latency::new(
+            "clock",
+            "clock",
+            vec![Duration::ZERO, Duration::from_nanos(42)],
+        );
+        assert_eq!(
+            (l.min_us, l.median_us, l.p95_us, l.max_us),
+            (0.0, 0.0, 0.042, 0.042)
+        );
+        assert_eq!(l.samples, 2);
+    }
+
+    #[test]
     fn percentiles_are_samples_and_do_not_depend_on_the_order() {
         let samples = (1..=40).rev().map(Duration::from_micros).collect();
         let l = Latency::new("x", "X", samples);

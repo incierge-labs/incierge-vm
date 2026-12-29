@@ -308,7 +308,10 @@ impl Campaign {
         for (name, _) in HELD.exact() {
             write!(out, ",{name}")?;
         }
-        write!(out, ",anonymous,page tables,footprint")?;
+        write!(
+            out,
+            ",anonymous,page tables,footprint,system_compressor_bytes,vm_compressor_mode"
+        )?;
         for (name, _) in HELD.exact() {
             write!(out, ",least {name}")?;
         }
@@ -319,7 +322,15 @@ impl Campaign {
             for (_, is) in h.exact() {
                 write!(out, ",{is}")?;
             }
-            write!(out, ",{},{},{}", h.anonymous, h.page_tables, h.footprint)?;
+            write!(
+                out,
+                ",{},{},{},{},{}",
+                h.anonymous,
+                h.page_tables,
+                h.footprint,
+                h.system_compressor_bytes,
+                h.vm_compressor_mode
+            )?;
             let least = replaced.next_if(|(after, _)| *after == n);
             let least = least.map_or(*h, |(_, least)| least.min(h));
             for (_, is) in least.exact() {
@@ -365,6 +376,8 @@ const HELD: Held = Held {
     anonymous: 1,
     page_tables: 1,
     footprint: 1,
+    system_compressor_bytes: 1,
+    vm_compressor_mode: 4,
 };
 
 fn blank() -> Attempt {
@@ -681,6 +694,8 @@ mod tests {
         };
         assert_eq!(column("attempts"), ["0", "1"]);
         assert_eq!(column("ports"), ["2", "2"]);
+        assert_eq!(column("vm_compressor_mode"), ["4", "4"]);
+        assert_eq!(column("system_compressor_bytes"), ["1", "1"]);
         assert_eq!(column("least ports"), ["2", "1"]);
         assert_eq!(column("least own blocks"), ["2", "2"]);
     }

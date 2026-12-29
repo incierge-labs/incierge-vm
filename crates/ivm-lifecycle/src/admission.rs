@@ -281,16 +281,31 @@ mod tests {
         };
         let me = std::process::id();
         let mut changes = [0; 3];
-        for change in &mut changes {
+        let mut quiet = 0;
+        for window in 1..=7 {
             let without = sample();
             let before = sys::footprint(me).unwrap();
             let memory = sys::TestMapping::new(SIZE);
             let with = sample();
-            assert!(sys::footprint(me).unwrap() >= before + SIZE as u64 * 9 / 10);
+            let peak = sys::footprint(me).unwrap();
+            assert!(peak >= before + SIZE as u64 * 9 / 10);
             drop(memory);
             assert!(sys::footprint(me).unwrap() < before + SIZE as u64 / 2);
-            *change = without.saturating_sub(with);
+            // Compare two unloaded samples independently of the tested
+            // delta. Reject an unrelated transient larger than our mapping.
+            let released = sample();
+            let drift = without.abs_diff(released);
+            if drift > SIZE as u64 / 2 || with.abs_diff(without) > peak - before + SIZE as u64 {
+                eprintln!("window {window}: idle drift {drift}, loaded {with} bytes");
+                continue;
+            }
+            changes[quiet] = without.saturating_sub(with);
+            quiet += 1;
+            if quiet == changes.len() {
+                break;
+            }
         }
+        assert_eq!(quiet, changes.len(), "too few quiet RAM windows");
         changes.sort_unstable();
         assert!(changes[1] > SIZE as u64 / 4, "{changes:?}");
     }

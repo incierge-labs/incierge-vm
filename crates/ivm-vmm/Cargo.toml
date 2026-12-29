@@ -22,3 +22,6 @@ thiserror.workspace = true
 [dev-dependencies]
 ivm-attest = { path = "../ivm-attest" }
 ivm-guest-user = { path = "../ivm-guest-user" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

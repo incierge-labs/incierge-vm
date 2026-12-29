@@ -747,3 +747,91 @@ fn a_late_cancel_can_be_kept_from_stopping_the_next_run() {
     vcpu.discard_cancel();
     assert_eq!(vcpu.run(&mut Nothing, PLENTY).unwrap(), Stop::PowerOff);
 }
+
+#[test]
+fn waiting_after_rewind_does_not_charge_virtual_time() {
+    let _guard = exclusive();
+    let vm = vm_with(guest!(
+        "mrs x3, CNTFRQ_EL0",
+        "isb",
+        "mrs x1, CNTVCT_EL0",
+        "hvc #1",
+        "isb",
+        "mrs x2, CNTVCT_EL0",
+        "movz x0, #0x8400, lsl #16",
+        "movk x0, #8",
+        "hvc #0",
+    ));
+    let mut cpu = boot(&vm);
+    run_to_hvc(&mut cpu, 1);
+    let start = cpu.reg(Reg::x(1)).unwrap();
+    let hz = cpu.reg(Reg::x(3)).unwrap();
+    let saved = cpu.checkpoint().unwrap();
+    let pause = Duration::from_millis(100);
+    thread::sleep(pause);
+    assert_eq!(cpu.run(&mut Nothing, PLENTY).unwrap(), Stop::PowerOff);
+    assert!(cpu.reg(Reg::x(2)).unwrap() - start >= hz / 10);
+
+    cpu.vm_rewind(&saved).unwrap();
+    thread::sleep(pause);
+    // A canceled entry and another checkpoint must not consume the offset.
+    cpu.cancel_handle().cancel().unwrap();
+    assert_eq!(cpu.run(&mut Nothing, PLENTY).unwrap(), Stop::Canceled);
+    let again = cpu.checkpoint().unwrap();
+    for rewind in [false, true] {
+        if rewind {
+            cpu.vm_rewind(&again).unwrap();
+        }
+        thread::sleep(pause);
+        assert_eq!(cpu.run(&mut Nothing, PLENTY).unwrap(), Stop::PowerOff);
+        let ticks = cpu.reg(Reg::x(2)).unwrap() - start;
+        assert!(ticks > 0 && ticks < hz / 50, "{ticks} ticks at {hz} Hz");
+    }
+}
+
+#[test]
+fn feature_baseline_matches_guest_and_is_checked_before_restore() {
+    use ivm_proto::Sha256Digest;
+    use ivm_vmm::{CheckpointFile, Error};
+
+    let _guard = exclusive();
+    let vm = vm_with(guest!("mrs x1, ID_AA64PFR1_EL1", "hvc #1"));
+    let mut cpu = boot(&vm);
+    run_to_hvc(&mut cpu, 1);
+    let pfr1 = cpu.reg(Reg::x(1)).unwrap();
+    assert_eq!(pfr1, cpu.features().id_aa64pfr1_el1);
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    cpu.checkpoint().unwrap().save(&original).unwrap();
+    let saved = CheckpointFile::open(&original).unwrap().load().unwrap();
+    cpu.vm_rewind(&saved).unwrap();
+
+    // A valid header digest and RAM do not establish CPU compatibility.
+    let mut file = std::fs::read(&original).unwrap();
+    let len = u64::from_le_bytes(file[8..16].try_into().unwrap()) as usize;
+    let mut header: serde_json::Value = serde_json::from_slice(&file[48..48 + len]).unwrap();
+    let id = &mut header["machine"]["features"]["id_aa64pfr1_el1"];
+    assert_eq!(id.as_u64(), Some(pfr1));
+    *id = (pfr1 ^ (1 << 24)).into();
+    let text = serde_json::to_vec(&header).unwrap();
+    assert!(48 + text.len() <= PAGE_SIZE);
+    file[8..16].copy_from_slice(&(text.len() as u64).to_le_bytes());
+    file[16..48].copy_from_slice(&Sha256Digest::of(&text).0);
+    file[48..48 + text.len()].copy_from_slice(&text);
+    let path = dir.path().join("different");
+    std::fs::write(&path, file).unwrap();
+    let other = CheckpointFile::open(&path).unwrap().load().unwrap();
+    cpu.set_reg(Reg::x(1), 42).unwrap();
+    let incompatible =
+        |e| matches!(e, Error::InvalidCheckpoint(why) if why.contains("incompatible CPU"));
+    assert!(incompatible(cpu.vm_rewind(&other).unwrap_err()));
+    let mut child = other.thaw();
+    assert!(incompatible(
+        child
+            .enter(&mut cpu, |_| panic!("unexpected entry"))
+            .unwrap_err()
+    ));
+    assert_eq!(cpu.reg(Reg::x(1)).unwrap(), 42);
+    cpu.vm_rewind(&saved).unwrap();
+    assert_eq!(cpu.reg(Reg::x(1)).unwrap(), pfr1);
+}

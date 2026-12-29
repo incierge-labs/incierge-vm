@@ -2,6 +2,8 @@
 name = "ivm-server"
 description = "Lv.1 control-plane daemon and client"
 version.workspace = true
+authors.workspace = true
+repository.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -15,10 +17,14 @@ path = "src/main.rs"
 ivm-attest = { path = "../ivm-attest" }
 ivm-devices = { path = "../ivm-devices" }
 ivm-driver = { path = "../ivm-driver" }
+ivm-guest-init = { path = "../ivm-guest-init" }
 ivm-lifecycle = { path = "../ivm-lifecycle" }
 ivm-proto = { path = "../ivm-proto", features = ["schema"] }
 ivm-vmm = { path = "../ivm-vmm" }
 libc.workspace = true
+miniz_oxide = "0.9"
+regex = "1"
+similar = "2"
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["event", "fs"] }
 schemars.workspace = true
@@ -33,3 +39,6 @@ ivm-oracle = { path = "../ivm-oracle" }
 name = "ivm-court"
 path = "src/court_worker.rs"
 test = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

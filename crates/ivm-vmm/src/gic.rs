@@ -97,7 +97,7 @@ impl TryFrom<Saved> for Gic {
     type Error = Error;
 
     fn try_from(saved: Saved) -> Result<Self> {
-        let gic = Self {
+        let mut gic = Self {
             distributor: saved.distributor,
             enabled: saved.enabled,
             latched: saved.latched,
@@ -111,6 +111,9 @@ impl TryFrom<Saved> for Gic {
             serving: saved.serving,
             taken: 0,
         };
+        // As with a write to ICFGR1, ignore the read-only PPI bits in an
+        // imported distributor image. SGI trigger bits must still be set.
+        gic.edge[0] &= OF_SOFTWARE;
         gic.check()?;
         Ok(gic)
     }
@@ -142,7 +145,8 @@ impl Gic {
             && self.distributor & !DISTRIBUTOR_CONTROL == 0
             && self.interface & !INTERFACE_CONTROL == 0
             && self.binary_point <= 7
-            && self.enabled[0] & self.edge[0] & OF_SOFTWARE == OF_SOFTWARE
+            && self.enabled[0] & OF_SOFTWARE == OF_SOFTWARE
+            && self.edge[0] == OF_SOFTWARE
             && self.serving.len() <= COUNT
             && self.serving.iter().all(|&n| (n as usize) < COUNT)
             // Otherwise `acknowledge` could make it longer than that.
@@ -261,7 +265,7 @@ impl Gic {
             return Some(self.interface_read(offset).into());
         }
         let offset = window(ipa, DISTRIBUTOR)?;
-        if !offset.is_multiple_of(size.into()) || size > 4 {
+        if !matches!(size, 1 | 2 | 4) || !offset.is_multiple_of(size.into()) {
             return Some(0);
         }
         let byte = |n: u64| u64::from(self.distributor_byte(offset + n)) << (8 * n);
@@ -275,7 +279,7 @@ impl Gic {
             return Some(());
         }
         let offset = window(ipa, DISTRIBUTOR)?;
-        if !offset.is_multiple_of(size.into()) || size > 4 {
+        if !matches!(size, 1 | 2 | 4) || !offset.is_multiple_of(size.into()) {
             return Some(());
         }
         if let Some(first) = index(offset, 0x400, COUNT) {
@@ -283,6 +287,17 @@ impl Gic {
             let bytes = value.to_le_bytes();
             let end = COUNT.min(first + usize::from(size));
             self.priorities[first..end].copy_from_slice(&bytes[..end - first]);
+        } else if (0xf10..0xf30).contains(&offset) {
+            // CPENDSGIR/SPENDSGIR have one byte per SGI. Only CPU 0 exists.
+            for n in 0..u32::from(size) {
+                if value >> (8 * n) & 1 != 0 {
+                    set(
+                        &mut self.latched,
+                        (offset as u32 & 0xf) + n,
+                        offset >= 0xf20,
+                    );
+                }
+            }
         } else if size == 4 {
             self.distributor_write(offset, value as u32);
         }
@@ -372,7 +387,7 @@ impl Gic {
             0xc00..0xd00 => {
                 let first = (offset as u32 - 0xc00) * 4;
                 for n in 0..16 {
-                    if (16..COUNT as u32).contains(&(first + n)) {
+                    if (FIRST_SHARED..COUNT as u32).contains(&(first + n)) {
                         set(&mut self.edge, first + n, value >> (2 * n) & 0b10 != 0);
                     }
                 }
@@ -386,13 +401,6 @@ impl Gic {
                 };
                 if to_itself {
                     self.pulse(value & 0xf);
-                }
-                return;
-            }
-            0xf10..0xf30 => {
-                for n in (0..4).filter(|n| value >> (8 * n) & 1 != 0) {
-                    let n = (offset as u32 & 0xf) + n;
-                    set(&mut self.latched, n, offset >= 0xf20);
                 }
                 return;
             }
@@ -455,6 +463,51 @@ mod tests {
             write(&mut gic, DISTRIBUTOR + 0x400 + n, 0xa0a0_a0a0);
         }
         gic
+    }
+
+    #[test]
+    fn private_lines_stay_level_triggered_while_shared_lines_can_change() {
+        let mut gic = ready();
+        for offset in [0xc04, 0xc08] {
+            write(&mut gic, DISTRIBUTOR + offset, 0xffff_ffff);
+        }
+        assert_eq!(gic.mmio_read(DISTRIBUTOR + 0xc04, 4), Some(0));
+        assert_eq!(gic.mmio_read(DISTRIBUTOR + 0xc08, 4), Some(0xaaaa_aaaa));
+        for n in [VTIMER, FIRST_SHARED] {
+            enable(&mut gic, n);
+            gic.set_line(n, true);
+            assert_eq!(acknowledge(&mut gic), n);
+            end(&mut gic, n);
+            assert_eq!(gic.interrupts(), n == VTIMER);
+            gic.set_line(n, false);
+        }
+        gic.check().unwrap();
+        set(&mut gic.edge, VTIMER, true);
+        assert!(gic.check().is_err());
+        let saved = serde_json::to_vec(&gic).unwrap();
+        let mut restored: Gic = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.mmio_read(DISTRIBUTOR + 0xc04, 4), Some(0));
+    }
+
+    #[test]
+    fn pending_sgi_writes_use_only_the_addressed_bytes_and_cpu() {
+        for size in [1, 2, 4] {
+            let mut gic = ready();
+            for first in (0..16).step_by(usize::from(size)) {
+                let pend = DISTRIBUTOR + 0xf20 + first;
+                let clear = DISTRIBUTOR + 0xf10 + first;
+                gic.mmio_write(pend, size, 0xfefe_fefe).unwrap();
+                assert_eq!(acknowledge(&mut gic), SPURIOUS);
+                gic.mmio_write(pend, size, u64::MAX).unwrap();
+                let bits = ((1 << size) - 1) << first;
+                assert_eq!(gic.mmio_read(DISTRIBUTOR + 0x200, 4), Some(bits));
+                gic.mmio_write(clear, size, 0xfefe_fefe).unwrap();
+                assert_eq!(gic.mmio_read(pend, 1), Some(1));
+                gic.mmio_write(clear, size, u64::MAX).unwrap();
+                assert_eq!(gic.mmio_read(DISTRIBUTOR + 0x200, 4), Some(0));
+                assert_eq!(acknowledge(&mut gic), SPURIOUS);
+            }
+        }
     }
 
     #[test]
@@ -712,5 +765,58 @@ mod tests {
             ..Gic::default()
         };
         assert!(broken.check().is_err());
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn icfgr_trigger_policy() {
+        let mut gic = Gic::default();
+        let word: u32 = kani::any();
+        // Exercise every implemented SPI configuration word, with arbitrary
+        // prior trigger bits. Both private registers have fixed readback.
+        let spi: u64 = kani::any();
+        kani::assume((2..=5).contains(&spi));
+        gic.edge[1] = kani::any();
+        gic.edge[2] = kani::any();
+        for addr in [0xc00, 0xc04, 0xc00 + 4 * spi] {
+            gic.mmio_write(DISTRIBUTOR + addr, 4, word.into()).unwrap();
+        }
+        assert_eq!(gic.distributor_word(0xc00), 0xaaaa_aaaa);
+        assert_eq!(gic.distributor_word(0xc04), 0);
+        assert_eq!(gic.distributor_word(0xc00 + 4 * spi), word & 0xaaaa_aaaa);
+        kani::cover!(spi == 5 && word == u32::MAX, "highest SPI word set");
+        kani::cover!(spi == 2 && word == 0, "first SPI word cleared");
+    }
+
+    // Array equality may lower to a bytewise memcmp of all 12 bytes.
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn pending_byte_bounds() {
+        let mut gic = Gic::default();
+        let before: Bits = kani::any();
+        gic.latched = before;
+        let lane: u32 = kani::any();
+        kani::assume(lane < 16);
+        let pend: bool = kani::any();
+        let byte: u8 = kani::any();
+        let addr = DISTRIBUTOR + if pend { 0xf20 } else { 0xf10 } + u64::from(lane);
+        gic.mmio_write(addr, 1, u64::from(byte)).unwrap();
+        let mask = u32::from(byte & 1) << lane;
+        let expected = if pend {
+            before[0] | mask
+        } else {
+            before[0] & !mask
+        };
+        assert_eq!(gic.latched, [expected, before[1], before[2]]);
+        kani::cover!(lane == 15 && pend && expected != before[0], "set last lane");
+        kani::cover!(
+            lane == 0 && !pend && expected != before[0],
+            "clear first lane"
+        );
     }
 }

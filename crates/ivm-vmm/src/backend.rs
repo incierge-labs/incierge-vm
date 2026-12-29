@@ -74,6 +74,8 @@ pub trait HypervisorBackend: Sized + 'static {
 /// A vCPU, which belongs to the thread that has created it. It is destroyed when this
 /// is dropped.
 pub trait VcpuBackend {
+    /// Configure the guest feature set once before first entry and read it back.
+    fn configure_features(&mut self) -> Result<crate::CpuFeatures>;
     fn kicker(&self) -> Kicker;
 
     fn reg(&self, reg: Reg) -> Result<u64>;

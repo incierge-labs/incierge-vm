@@ -8,13 +8,17 @@ use crate::codec::Encode;
 /// Upper bound on the payload of one frame, checked before allocating for it.
 pub const MAX_FRAME_LEN: usize = 1 << 20;
 
+/// A dedicated allowance for the developer guest. Keep the limit of the
+/// original transports unchanged.
+pub const MAX_SERIAL_FRAME_LEN: usize = 64 << 20;
+
 /// After any of these the position in the stream is unknown or useless, so the
 /// connection cannot continue. A malformed message inside an intact frame is not
 /// among them.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FrameError {
-    #[error("frame of {0} bytes; expected 1 to {MAX_FRAME_LEN}")]
+    #[error("invalid frame length of {0} bytes")]
     BadLength(usize),
     #[error("stream ended inside a frame")]
     Truncated,
@@ -24,6 +28,19 @@ pub enum FrameError {
 
 /// Read one frame's payload. `None` means that the stream ended between frames.
 pub fn read_frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>, FrameError> {
+    read_limited(reader, MAX_FRAME_LEN, None)
+}
+
+/// Read the response of the developer guest. Only the request direction is paced.
+pub fn read_serial_frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>, FrameError> {
+    read_limited(reader, MAX_SERIAL_FRAME_LEN, None)
+}
+
+pub(crate) fn read_limited(
+    reader: &mut impl Read,
+    limit: usize,
+    mut ack: Option<&mut dyn Write>,
+) -> Result<Option<Vec<u8>>, FrameError> {
     let mut header = [0; 4];
     let first = loop {
         match reader.read(&mut header) {
@@ -36,11 +53,28 @@ pub fn read_frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>, FrameError>
     }
     read_all(reader, &mut header[first..])?;
     let len = u32::from_be_bytes(header) as usize;
-    if len == 0 || len > MAX_FRAME_LEN {
+    if len == 0 || len > limit {
         return Err(FrameError::BadLength(len));
     }
     let mut payload = vec![0; len];
-    read_all(reader, &mut payload)?;
+    if let Some(writer) = &mut ack {
+        use crate::supervisor::{SERIAL_ACK, SERIAL_CHUNK};
+        // Count the length prefix too. A request whose last chunk is full
+        // gets just the response after that chunk.
+        let mut left = &mut payload[..];
+        let mut allowance = SERIAL_CHUNK - header.len();
+        while left.len() > allowance {
+            let (chunk, rest) = left.split_at_mut(allowance);
+            read_all(reader, chunk)?;
+            writer.write_all(&[SERIAL_ACK])?;
+            writer.flush()?;
+            left = rest;
+            allowance = SERIAL_CHUNK;
+        }
+        read_all(reader, left)?;
+    } else {
+        read_all(reader, &mut payload)?;
+    }
     Ok(Some(payload))
 }
 
@@ -49,12 +83,29 @@ pub fn write_frame(
     writer: &mut impl Write,
     message: &(impl Encode + ?Sized),
 ) -> Result<(), FrameError> {
+    write_limited(writer, message, MAX_FRAME_LEN)
+}
+
+/// Encode a developer-guest frame. Deliver requests to the UART in
+/// [chunks](crate::supervisor::SERIAL_CHUNK), with an acknowledgment between them.
+pub fn write_serial_frame(
+    writer: &mut impl Write,
+    message: &(impl Encode + ?Sized),
+) -> Result<(), FrameError> {
+    write_limited(writer, message, MAX_SERIAL_FRAME_LEN)
+}
+
+pub(crate) fn write_limited(
+    writer: &mut impl Write,
+    message: &(impl Encode + ?Sized),
+    limit: usize,
+) -> Result<(), FrameError> {
     // Anybody can implement `Encode`, and do anything to what it is given. So the header is
     // not in there, and the payload is whatever is left in the end.
     let mut payload = Vec::new();
     message.encode(&mut payload);
     let len = payload.len();
-    if len == 0 || len > MAX_FRAME_LEN {
+    if len == 0 || len > limit {
         return Err(FrameError::BadLength(len));
     }
     let mut frame = Vec::with_capacity(4 + len);

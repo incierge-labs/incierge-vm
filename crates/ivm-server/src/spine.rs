@@ -74,7 +74,10 @@ type RowId = (String, String);
 
 /// The current rows.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Rows(BTreeMap<RowId, Row>);
+pub struct Rows {
+    entries: BTreeMap<RowId, Row>,
+    flights: crate::cas::FlightIndex,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -87,12 +90,13 @@ impl Rows {
     fn apply(&mut self, seq: u64, puts: &[Put]) {
         for put in puts {
             let id = (put.stream.clone(), put.key.clone());
+            self.flights.apply(&put.stream, &put.key, &put.body);
             if put.body.is_null() {
-                self.0.remove(&id);
+                self.entries.remove(&id);
             } else {
                 let seq = put.carried_from.unwrap_or(seq);
                 let body = put.body.clone();
-                self.0.insert(id, Row { body, seq });
+                self.entries.insert(id, Row { body, seq });
             }
         }
     }
@@ -100,7 +104,7 @@ impl Rows {
     fn get(&self, stream: &str, key: &str) -> Option<&Value> {
         // Short, and only to look something up.
         let id = (stream.to_owned(), key.to_owned());
-        self.0.get(&id).map(|row| &row.body)
+        self.entries.get(&id).map(|row| &row.body)
     }
 
     fn list<'a>(&'a self, stream: &'a str) -> impl Iterator<Item = (&'a str, &'a Value)> {
@@ -112,7 +116,7 @@ impl Rows {
         stream: &'a str,
         first: &str,
     ) -> impl Iterator<Item = (&'a str, &'a Value)> + use<'a> {
-        self.0
+        self.entries
             .range((stream.to_owned(), first.to_owned())..)
             .take_while(move |((s, _), _)| s == stream)
             .map(|((_, key), row)| (key.as_str(), &row.body))
@@ -121,7 +125,7 @@ impl Rows {
     /// A digest of all rows, whichever way they came about.
     pub fn digest(&self) -> Sha256Digest {
         let mut hasher = Sha256::new();
-        for ((stream, key), row) in &self.0 {
+        for ((stream, key), row) in &self.entries {
             for field in [stream, key, &row.body.to_string()] {
                 hasher.update((field.len() as u64).to_le_bytes());
                 hasher.update(field);
@@ -138,7 +142,7 @@ impl Rows {
             body: row.body.clone(),
             carried_from: Some(row.seq),
         };
-        self.0.iter().map(put).collect()
+        self.entries.iter().map(put).collect()
     }
 }
 
@@ -166,6 +170,39 @@ pub struct Tx<'a> {
 }
 
 impl Tx<'_> {
+    pub(crate) fn flights(&self) -> Result<&crate::cas::FlightIndex> {
+        self.rows.flights.checked()
+    }
+
+    // Read an immutable prefix in short pages, releasing the writer between
+    // them. The upper bound is fixed at authorization time.
+    pub(crate) fn flight_page(
+        &self,
+        first: &str,
+        end: &str,
+    ) -> Result<Vec<(String, crate::cas::FlightRecord)>> {
+        use crate::engine::model::stream::FLIGHT;
+        self.rows
+            .list_from(FLIGHT, first)
+            .take_while(|(key, _)| *key < end)
+            .take(64)
+            .map(|(key, body)| Ok((key.to_owned(), decode(FLIGHT, key, body)?)))
+            .collect()
+    }
+
+    pub(crate) fn pending_pins(&self) -> impl Iterator<Item = Sha256Digest> + '_ {
+        self.changed.flights.required()
+    }
+
+    // A restore under new host keys can restart the physical log at zero.
+    // Flight and pruning rows must still sort after all carried references.
+    pub(crate) fn next_position(&self) -> (u64, usize) {
+        (
+            self.head.seq.max(self.rows.flights.last) + 1,
+            self.puts.len(),
+        )
+    }
+
     /// The committed state at the start of this transaction.
     pub(crate) fn snapshot(&self) -> (LedgerHead, Sha256Digest) {
         (self.head, self.rows.digest())
@@ -221,6 +258,18 @@ impl Tx<'_> {
     }
 
     pub fn put(&mut self, stream: &str, key: &str, body: &impl Serialize) -> Result<()> {
+        use crate::engine::model::stream;
+        if matches!(stream, stream::FLIGHT | stream::PRUNING) {
+            let (seq, n) = self.next_position();
+            let expected = if stream == stream::FLIGHT {
+                format!("{seq:020}/{n:020}")
+            } else {
+                format!("{seq:020}")
+            };
+            if key != expected || self.changed.get(stream, key).is_some() {
+                return Err(Unmeasurable("flight history is append only".into()));
+            }
+        }
         let body = serde_json::to_value(body)
             .map_err(|e| Unmeasurable(format!("cannot encode {stream}/{key}: {e}")))?;
         if !fits(&body, MAX_DEPTH) {
@@ -261,6 +310,8 @@ struct Inner {
 
 /// The writer's handle. See the [module](self) for what it writes.
 pub struct Spine {
+    pub last_hot_rebuild_ms: Option<u64>,
+    pub hot_rebuild_rows: usize,
     dir: PathBuf,
     inner: Mutex<Inner>,
     // The notification lock is never held over backup, signing or disk I/O.
@@ -342,7 +393,11 @@ impl Spine {
     /// Open an existing spine, after verifying the current segment of its log.
     /// Fails if another process has it open.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
-        let dir = dir.as_ref().to_path_buf();
+        Self::open_with_budget(dir.as_ref(), Duration::from_secs(60))
+    }
+
+    fn open_with_budget(dir: &Path, rebuild_limit: Duration) -> Result<Self> {
+        let dir = dir.to_path_buf();
         let lock = OpenOptions::new()
             .write(true)
             .open(dir.join("LOCK"))
@@ -350,15 +405,49 @@ impl Spine {
         lock.try_lock()
             .map_err(|e| Unmeasurable::at(&dir, format!("in use by another process: {e}")))?;
 
+        let started = Instant::now();
+        let missing = !dir
+            .join("hot.sqlite")
+            .try_exists()
+            .map_err(|e| Unmeasurable::at(&dir, e))?;
         let indexed = hot::last_indexed(&dir);
         let opened = Cold::open(&dir)?;
+        opened.rows.flights.checked()?;
         // The index is written after the log. If it knows more, then the log has
         // lost records that were already acknowledged.
         if let Some(indexed) = indexed {
             opened.cold.check_contains(&indexed)?;
         }
+        if missing && verify_history(&dir)? != opened.cold.head() {
+            return Err(Unmeasurable::at(&dir, "inconsistent Cold history"));
+        }
         let hot = Hot::rebuild(&dir, &opened)?;
+        let elapsed = started.elapsed();
+        if missing && elapsed > rebuild_limit {
+            // Close SQLite before unlinking the index and its sidecars. Keep
+            // LOCK until the next opener is guaranteed to repeat the check.
+            drop(hot);
+            for name in ["hot.sqlite", "hot.sqlite-wal", "hot.sqlite-shm"] {
+                let path = dir.join(name);
+                if let Err(e) = fs::remove_file(&path)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(Unmeasurable::at(&path, e));
+                }
+            }
+            sync_dir(&dir).map_err(|e| Unmeasurable::at(&dir, e))?;
+            return Err(Unmeasurable::at(
+                &dir,
+                format!(
+                    "Cold replay exceeded the {} second budget",
+                    rebuild_limit.as_secs()
+                ),
+            ));
+        }
         let spine = Self {
+            last_hot_rebuild_ms: (missing && opened.cold.head().seq > 0)
+                .then_some(elapsed.as_millis() as u64),
+            hot_rebuild_rows: opened.rows.entries.len(),
             dir,
             events: Mutex::new(Events {
                 seq: opened.cold.head().seq,
@@ -469,6 +558,7 @@ impl Spine {
         let mut inner = self.lock();
         let mut tx = inner.transaction()?;
         let result = f(&mut tx)?;
+        tx.changed.flights.checked()?;
         let before = tx.head;
         let puts = tx.puts;
         if !puts.is_empty()

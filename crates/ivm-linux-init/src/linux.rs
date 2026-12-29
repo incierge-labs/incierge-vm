@@ -30,6 +30,7 @@ const READ: usize = 63;
 const WRITE: usize = 64;
 const EXIT: usize = 93;
 const NANOSLEEP: usize = 101;
+const CLOCK_SETTIME: usize = 112;
 const CLOCK_GETTIME: usize = 113;
 const REBOOT: usize = 142;
 const GETPID: usize = 172;
@@ -186,17 +187,31 @@ pub fn random(buffer: &mut [u8]) -> Result<(), Error> {
     })
 }
 
-pub fn monotonic_ms() -> u64 {
-    const CLOCK_MONOTONIC: usize = 1;
+const CLOCK_REALTIME: usize = 0;
+const CLOCK_MONOTONIC: usize = 1;
+
+fn clock_ms(clock: usize) -> Result<u64, Error> {
     let mut time = [0_u64; 2];
-    // SAFETY: `time` has the layout of a `timespec`.
-    let _ = unsafe {
+    // SAFETY: time is a writable ARM64 timespec for the duration of the call.
+    unsafe { call(CLOCK_GETTIME, [clock, time.as_mut_ptr() as usize, 0, 0, 0]) }?;
+    Ok(time[0] * 1000 + time[1] / 1_000_000)
+}
+
+pub fn monotonic_ms() -> Result<u64, Error> {
+    clock_ms(CLOCK_MONOTONIC)
+}
+
+/// Reconcile wall time alone. Virtual counter time belongs to the VMM.
+pub fn sync_clock(host_ms: u64) -> Result<(u64, u64), Error> {
+    let time = [host_ms / 1000, host_ms % 1000 * 1_000_000];
+    // SAFETY: the kernel reads one ARM64 timespec.
+    unsafe {
         call(
-            CLOCK_GETTIME,
-            [CLOCK_MONOTONIC, time.as_mut_ptr() as usize, 0, 0, 0],
+            CLOCK_SETTIME,
+            [CLOCK_REALTIME, time.as_ptr() as usize, 0, 0, 0],
         )
-    };
-    time[0] * 1000 + time[1] / 1_000_000
+    }?;
+    Ok((clock_ms(CLOCK_REALTIME)?, monotonic_ms()?))
 }
 
 pub fn sleep_ms(ms: u64) -> Result<(), Error> {

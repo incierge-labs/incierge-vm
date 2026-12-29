@@ -139,7 +139,6 @@ fn lost_links_and_used_up_quotas_lead_to_no_endless_retries() {
 
 #[test]
 fn a_full_disk_or_memory_makes_nothing_come_true() {
-    let _volume = disk::Volume::mount();
     all_of(Family::DiskOrMemoryExhaustion);
 }
 

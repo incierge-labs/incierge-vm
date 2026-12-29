@@ -32,6 +32,27 @@ fn segment(spine: &Spine, n: u32) -> PathBuf {
 }
 
 #[test]
+fn over_budget_rebuild_requires_a_fresh_replay() {
+    let (_dir, writer) = spine();
+    put(&writer, "a", json!(1));
+    let dir = writer.dir().to_path_buf();
+    let head = writer.head();
+    drop(writer);
+    fs::remove_file(dir.join("hot.sqlite")).unwrap();
+    for _ in 0..2 {
+        let error = Spine::open_with_budget(&dir, Duration::ZERO).err().unwrap();
+        assert!(error.0.contains("Cold replay exceeded"), "{error}");
+        for name in ["hot.sqlite", "hot.sqlite-wal", "hot.sqlite-shm"] {
+            assert!(!dir.join(name).try_exists().unwrap());
+        }
+    }
+    let reopened = Spine::open(&dir).unwrap();
+    assert!(reopened.last_hot_rebuild_ms.is_some());
+    assert_eq!(verify_index(&dir).unwrap(), head);
+    assert_eq!(get(&reopened, "a"), Some(json!(1)));
+}
+
+#[test]
 fn state_survives_reopening_and_the_index_agrees() {
     let (_dir, spine) = spine();
     // Includes what JSON libraries like to get wrong.

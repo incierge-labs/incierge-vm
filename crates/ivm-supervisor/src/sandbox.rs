@@ -4,7 +4,8 @@
 //! The kernel of the host enforces it: a domain can write to its own scratch directory and
 //! nowhere else, cannot even read what belongs to the supervisor, to another domain or to
 //! any user of the host, such as their credentials, has no network, cannot start programs,
-//! and cannot send signals to anybody else.
+//! and cannot inspect or signal other processes. A Virtualization.framework worker
+//! may look up only its VM service and the system cache directory helper.
 
 use std::ffi::OsString;
 use std::io;
@@ -37,6 +38,15 @@ impl Sandbox {
     /// A command that runs `program`, and nothing else, in the sandbox. Without a sandbox,
     /// there is no command.
     pub fn command(&self, program: &Path, args: &[OsString]) -> io::Result<Command> {
+        self.domain_command(program, args, false)
+    }
+
+    pub(crate) fn domain_command(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        uses_virtualization_framework: bool,
+    ) -> io::Result<Command> {
         if !Path::new(PROGRAM).is_file() {
             return Err(io::Error::other("this host has no sandbox"));
         }
@@ -49,6 +59,9 @@ impl Sandbox {
             "(version 1)
             (allow default)
             (deny network*)
+            (deny mach-lookup)
+            (deny process-info*)
+            (allow process-info* (target self))
             (deny signal)
             (allow signal (target self))
             (deny process-fork)
@@ -63,6 +76,13 @@ impl Sandbox {
             (allow file-read-data (literal {quoted_program}))
             (allow file-read-data (subpath {scratch}))"
         );
+        if uses_virtualization_framework {
+            // The framework starts the VM via XPC and resolves its cache directory
+            // through dirhelper. Either missing lookup prevents VM startup.
+            rules += r#"(allow mach-lookup
+                (xpc-service-name "com.apple.Virtualization.VirtualMachine")
+                (global-name "com.apple.bsd.dirhelper"))"#;
+        }
         for path in &self.readable {
             let filter = if path.is_dir() { "subpath" } else { "literal" };
             rules += &format!("(allow file-read-data ({filter} {}))", quoted(path)?);

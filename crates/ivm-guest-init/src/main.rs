@@ -2,9 +2,9 @@
 //! `ivm-guest-init [DEVICE]`: serve the host on `DEVICE`, a console or other
 //! character device, or on standard input and output if it is `-`.
 //!
-//! The default is `/dev/hvc0` as PID 1 and `-` otherwise. The kernel must not
-//! use the same device as its console, or its messages would corrupt the
-//! protocol.
+//! PID 1 prefers `/dev/hvc0`, falling back to `/dev/ttyS0` on the single-UART
+//! board. Use quiet loglevel=0 so kernel messages do not corrupt its frames.
+//! Other processes default to `-`.
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -36,7 +36,13 @@ fn main() -> ExitCode {
 }
 
 fn run(device: Option<OsString>) -> Result<(), Box<dyn Error>> {
-    let default = if pid1::is_pid1() { "/dev/hvc0" } else { "-" };
+    let default = if !pid1::is_pid1() {
+        "-"
+    } else if std::path::Path::new("/dev/hvc0").exists() {
+        "/dev/hvc0"
+    } else {
+        "/dev/ttyS0"
+    };
     let device = device.unwrap_or_else(|| default.into());
     let (mut reader, mut writer) = if device == "-" {
         // Unbuffered duplicates, unlike `io::Stdin` and `io::Stdout`. Commands
@@ -55,7 +61,11 @@ fn run(device: Option<OsString>) -> Result<(), Box<dyn Error>> {
         (file.try_clone()?, file)
     };
     make_raw(&reader)?;
-    supervisor::serve(&mut reader, &mut writer)?;
+    if device == "/dev/ttyS0" {
+        supervisor::serve_serial(&mut reader, &mut writer)?;
+    } else {
+        supervisor::serve(&mut reader, &mut writer)?;
+    }
     Ok(())
 }
 

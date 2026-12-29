@@ -254,3 +254,70 @@ fn secrets_of_the_last_command_are_not_saved() {
         );
     });
 }
+
+#[test]
+fn sparse_save_and_compaction_leave_untouched_ram_unallocated() {
+    use ivm_vmm::{Perms, Vcpu, Vm};
+
+    let _guard = exclusive();
+    const RAM: usize = 128 << 20;
+    const WRITTEN: usize = 4 << 20;
+    const LIMIT: usize = 16 << 20;
+    let footprint = || {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v0>::uninit();
+        // SAFETY: the buffer matches RUSAGE_INFO_V0 and is used only on success.
+        unsafe {
+            let pid = std::process::id() as libc::pid_t;
+            assert_eq!(
+                libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, info.as_mut_ptr().cast()),
+                0
+            );
+            info.assume_init().ri_phys_footprint
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = Vm::new().unwrap();
+    vm.map_ram(common::RAM, RAM, Perms::RW).unwrap();
+    let data: Vec<_> = (0..WRITTEN).map(|n| (n % 251 + 1) as u8).collect();
+    vm.write(common::RAM, &data).unwrap();
+    let vcpu = Vcpu::new(&vm, common::RAM, common::STACK_TOP).unwrap();
+    let mut saved = vcpu.checkpoint().unwrap();
+    let initial = saved.resident_bytes().unwrap();
+    assert_eq!(initial, WRITTEN);
+    let baseline = footprint();
+    let path = dir.path().join("sparse");
+    let id = saved.save(&path).unwrap();
+    assert!(saved.resident_bytes().unwrap() < initial + LIMIT);
+    let after_save = footprint().saturating_sub(baseline);
+    assert!(
+        after_save < LIMIT as u64,
+        "save grew footprint by {after_save} bytes"
+    );
+    let before = saved.vm_fork(1).unwrap().remove(0);
+    saved.compact().unwrap();
+    assert!(before.resident_bytes().unwrap() < initial + LIMIT);
+    let after_compact = footprint().saturating_sub(baseline);
+    assert!(
+        after_compact < LIMIT as u64,
+        "save and compact grew footprint by {after_compact} bytes"
+    );
+    assert_eq!(saved.resident_bytes().unwrap(), WRITTEN);
+    assert_eq!(saved.save(&dir.path().join("flat")).unwrap(), id);
+    let mut restored = load(&path).unwrap();
+    restored.compact().unwrap();
+    assert_eq!(restored.resident_bytes().unwrap(), WRITTEN);
+    assert_eq!(restored.save(&dir.path().join("restored")).unwrap(), id);
+    let mut bytes = vec![0; WRITTEN];
+    for offset in (0..RAM).step_by(WRITTEN) {
+        restored
+            .read(common::RAM + offset as u64, &mut bytes)
+            .unwrap();
+        if offset == 0 {
+            assert_eq!(bytes, data);
+        } else {
+            assert!(bytes.iter().all(|&b| b == 0));
+        }
+    }
+    // Control: reading the entire anonymous mapping materializes the holes.
+    assert!(restored.resident_bytes().unwrap() >= initial + LIMIT);
+}

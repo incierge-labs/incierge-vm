@@ -436,7 +436,7 @@ fn management_guest_rechecks_grants_and_redacts_split_tcp_on_hvf() {
             .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let destination = Destination {
-            address: listener.local_addr().unwrap(),
+            address: listener.local_addr().unwrap().into(),
             cost_micro_usd: 1,
             media: MediaPolicy::default(),
         };
@@ -582,5 +582,120 @@ fn a_witness_passes_on_how_long_its_handler_may_wait() {
             .run(stage.vcpu, &mut witness, Duration::ZERO)
             .unwrap();
         assert_eq!(watched.0, direct.0);
+    });
+}
+
+#[test]
+fn guest_timer_advances_while_resolution_and_peer_wait_on_hvf() {
+    use ivm_devices::{
+        Bus, MediaPolicy, VmRole,
+        io::{Destination, EndpointAddress, Network},
+    };
+    use ivm_proto::{Reversibility, WagGrant, WagLedger, bus::Device, wire::Writer};
+    use std::{
+        io::Write,
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+    session(|stage, _, task, machine| {
+        let mut guest = Worker::new(machine, task);
+        guest.bus = Bus::new(
+            VmRole::Management,
+            identity_of(&guest.machine),
+            task.gate.clone(),
+        );
+        let ledger = WagLedger::create(task.dir.path().join("network")).unwrap();
+        ledger
+            .issue_root(
+                WagGrant {
+                    jti: "management".into(),
+                    parent_jti: None,
+                    tool_scopes: ["net.peer".into()].into(),
+                    reversibility: Reversibility::Irreversible,
+                    exp_unix: u64::MAX,
+                    cost_cap_micro_usd: 1,
+                },
+                0,
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let destination = Destination {
+            address: EndpointAddress::Dns {
+                host: "peer.example".into(),
+                port: address.port(),
+                ttl: Duration::from_secs(2),
+                allow_local: true,
+            },
+            cost_micro_usd: 1,
+            media: MediaPolicy::default(),
+        };
+        let allow = Arc::new(AtomicBool::new(false));
+        let gate = allow.clone();
+        let network = Network::new(
+            ledger.clone(),
+            "management",
+            [("peer".into(), destination)].into(),
+            vec![],
+            guest.shelf.clone(),
+        )
+        .polling()
+        .with_resolver(move |_| {
+            let start = Instant::now();
+            while !gate.load(Ordering::Acquire) {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(vec![address.ip()])
+        });
+        guest.bus.insert(network).unwrap();
+        guest
+            .call_at(stage, Device::Network, Function::Attach, &[], None)
+            .unwrap();
+        let connect = Writer::new().text("peer").finish();
+        let pending = guest.call(stage, Function::NetworkConnect, &connect);
+        refused(pending, RefusalCode::InProgress);
+        assert_eq!(
+            guest.exec(stage, &["ticks", "2", "1000"]),
+            (Some(0), b"2\n".to_vec())
+        );
+        assert_eq!(ledger.status("management").unwrap().spent_micro_usd, 0);
+        allow.store(true, Ordering::Release);
+        let start = Instant::now();
+        let id = loop {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            match guest.call(stage, Function::NetworkConnect, &connect) {
+                Ok(id) => break id,
+                Err(e) => assert_eq!(e.refusal_code, RefusalCode::InProgress),
+            }
+        };
+        let (mut peer, _) = listener.accept().unwrap();
+        let read = Writer::new().raw(&id).u32(1).finish();
+        let start = Instant::now();
+        refused(
+            guest.call(stage, Function::NetworkReceive, &read),
+            RefusalCode::InProgress,
+        );
+        assert_eq!(
+            guest.exec(stage, &["ticks", "2", "1000"]),
+            (Some(0), b"2\n".to_vec())
+        );
+        assert!(start.elapsed() < Duration::from_millis(150));
+        peer.write_all(b"x").unwrap();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            match guest.call(stage, Function::NetworkReceive, &read) {
+                Ok(bytes) => {
+                    assert_eq!(bytes, b"x");
+                    break;
+                }
+                Err(e) => assert_eq!(e.refusal_code, RefusalCode::InProgress),
+            }
+        }
+        assert_eq!(ledger.status("management").unwrap().spent_micro_usd, 1);
     });
 }

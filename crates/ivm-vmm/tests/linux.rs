@@ -346,3 +346,84 @@ fn what_is_no_bootable_kernel_is_refused() {
     assert_ne!(stop, Stop::PowerOff);
     assert!(vcpu.board().unwrap().output().is_empty());
 }
+
+#[test]
+fn linux_serial_drains_multiple_mib_without_loss() {
+    struct Reader(CancelHandle);
+    impl Handler for Reader {
+        fn sent(&mut self, bytes: &[u8]) {
+            if bytes.len() == 256 << 10 || bytes.ends_with(PROMPT) {
+                self.0.cancel().unwrap();
+            }
+        }
+    }
+    booted(|vcpu, mut linux, _| {
+        const N: usize = (2 << 20) + 137;
+        let mut reader = Reader(vcpu.cancel_handle());
+        linux.board_mut().unwrap().drain_output();
+        give(&mut linux, &format!("stream {N}"));
+        let mut received = Vec::new();
+        while received.len() < N + 4 {
+            assert_eq!(
+                linux
+                    .run(vcpu, &mut reader, Duration::from_secs(60))
+                    .unwrap(),
+                Stop::Canceled
+            );
+            let board = linux.board_mut().unwrap();
+            assert!(board.output().len() <= 1 << 20);
+            received.extend(board.drain_output());
+            if received.ends_with(PROMPT) {
+                break;
+            }
+        }
+        let payload = received.strip_suffix(b"\r\n> ").unwrap();
+        let expected: Vec<_> = (0..N).map(|i| b'A' + (i % 4096 % 26) as u8).collect();
+        assert_eq!(payload.len(), N);
+        assert_eq!(
+            ivm_proto::Sha256Digest::of(payload),
+            ivm_proto::Sha256Digest::of(&expected)
+        );
+    });
+}
+
+#[test]
+fn linux_wall_catches_up_but_monotonic_excludes_suspension() {
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+    fn sync(cpu: &mut Vcpu<'_>, machine: &mut ChildVm, wall: u64) -> (u64, u64) {
+        let log = sh(cpu, machine, &format!("sync {wall}"));
+        assert!(!log.contains("stall") && !log.contains("WARNING"), "{log}");
+        let clocks = answer(&log);
+        let (real, mono) = clocks.split_once(' ').unwrap();
+        (real.parse().unwrap(), mono.parse().unwrap())
+    }
+    booted(|cpu, mut linux, _| {
+        let (_, running) = sync(cpu, &mut linux, now());
+        sh(cpu, &mut linux, "sleep 100");
+        let (before, mono) = sync(cpu, &mut linux, now());
+        assert!(mono >= running + 100);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paused");
+        linux.checkpoint().unwrap().save(&path).unwrap();
+        let deadline = now() + 2000;
+        thread::sleep(Duration::from_millis(2100));
+        let saved = CheckpointFile::open(&path).unwrap().load().unwrap();
+        let mut branch = saved.vm_fork(1).unwrap().pop().unwrap();
+        for guest in [&mut saved.thaw(), &mut branch] {
+            let (after, next) = sync(cpu, guest, now());
+            assert!(now() >= deadline && after >= before + 2000 && after.abs_diff(now()) < 2000);
+            assert!((mono..mono + 1000).contains(&next), "{mono} -> {next}");
+            let (back, last) = sync(cpu, guest, after - 60000);
+            assert!(back < after - 59000 && last >= next);
+            let rtc = answer(&sh(cpu, guest, "cat /sys/class/rtc/rtc0/since_epoch"));
+            assert!(rtc.parse::<u64>().unwrap().abs_diff(now() / 1000) <= 1);
+            sh(cpu, guest, "sleep 50");
+            assert!(sync(cpu, guest, now()).1 >= last + 50);
+        }
+    });
+}

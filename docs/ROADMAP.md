@@ -2,6 +2,9 @@
 
 本ドキュメントは、M01〜M18（Wave 1 & Wave 2 凍結スコープ）完走後に直ちに着手する拡張フェーズの正本ロードマップである。M18 完了コミット直後に `incierge-vm/docs/ROADMAP.md` としてリポジトリ本流へ正式コミットする。
 
+> **直近実行フェーズ（`Phase E0: ivm v0.1` 自己ホスティング移住床 ＆ `Post-M18` 形式検証・統合配布構想）**：
+> M1 → M5 Max クリーンルーム検証を踏まえた **`ivm v0.1`（記録と参照の直交分離／Linux `6.1.155` 開発ゲスト実用レーン／永続 CAS + `Spine` フライトレコーダ）** および **形式検証・決定論シミュレーション層（`TLA+`・`Kani`・`cargo-mutants`）** の実装内容は [LINUX_DEVELOPER_GUEST.md](./LINUX_DEVELOPER_GUEST.md) および [README.md](../README.md) を参照。
+
 ---
 
 ## Phase E1（M18 完走直後）：対外 OSS・標準ベンチマーク実機対決

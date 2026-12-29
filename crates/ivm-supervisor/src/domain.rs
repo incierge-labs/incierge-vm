@@ -47,6 +47,8 @@ pub enum Format {
 pub struct Substrate {
     /// Signed with what it needs.
     pub program: PathBuf,
+    /// Only a Virtualization.framework worker needs its machine service.
+    pub uses_virtualization_framework: bool,
     /// Come before the role and the kernel.
     pub args: Vec<OsString>,
     /// What it reads from the directory of the supervisor, if anything.
@@ -169,7 +171,11 @@ impl Prepared {
         let mut args = substrate.map_or_else(Vec::new, |s| s.args.clone());
         args.extend([role_name(role).into(), kernel.into()]);
         let program = substrate.map_or(&launcher.program, |s| &s.program);
-        let command = sandbox.command(program, &args)?;
+        let command = sandbox.domain_command(
+            program,
+            &args,
+            substrate.is_some_and(|s| s.uses_virtualization_framework),
+        )?;
         Ok(Self {
             dir,
             scratch,

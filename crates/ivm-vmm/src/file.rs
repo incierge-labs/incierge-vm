@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 use crate::memory::{FrozenPages, HostPages, PAGE_SIZE};
 
 /// The last byte is the version of the format. Files of others are refused.
-const MAGIC: [u8; 8] = *b"IVMCKPT\x02";
+const MAGIC: [u8; 8] = *b"IVMCKPT\x03";
 const PROLOGUE: usize = MAGIC.len() + 8 + 32;
 /// Far more than a header needs.
 const MAX_HEADER: u64 = 1 << 20;
@@ -59,7 +59,7 @@ fn invalid(why: impl Into<String>) -> Error {
 /// The digest of a region, computed on all CPUs.
 fn digest(
     len: usize,
-    read: impl Fn(usize, &mut [u8]) -> io::Result<()> + Sync,
+    read: impl Fn(usize, &mut [u8]) -> io::Result<Sha256Digest> + Sync,
 ) -> Result<Sha256Digest> {
     let chunks = len.div_ceil(CHUNK);
     let threads = thread::available_parallelism()
@@ -78,8 +78,7 @@ fn digest(
                     for (k, digest) in digests.iter_mut().enumerate() {
                         let offset = (n * per_thread + k) * CHUNK;
                         let buffer = &mut buffer[..CHUNK.min(len - offset)];
-                        read(offset, buffer)?;
-                        *digest = Sha256Digest::of(buffer);
+                        *digest = read(offset, buffer)?;
                     }
                     Ok(())
                 })
@@ -104,8 +103,8 @@ fn page_aligned(offset: u64) -> u64 {
 impl VmCheckpoint {
     /// Write this to a new file at `path`, readable by its owner only, and on the
     /// disk when this returns. Returns the digest that names the checkpoint. If
-    /// this fails, a part of the file may remain. What [`CheckpointFile::open`] would refuse
-    /// is not written at all.
+    /// publication fails, the destination is untouched. A directory sync failure
+    /// after publication can leave a complete checkpoint at the requested path.
     pub fn save(&self, path: &Path) -> Result<Sha256Digest> {
         self.save_with_sync(path, File::sync_all)
     }
@@ -118,15 +117,23 @@ impl VmCheckpoint {
         let machine = self.descriptor();
         machine.check()?;
         let mut ram = Vec::new();
+        let mut masks = Vec::new();
         for pages in self.pages() {
+            // The checkpoint is immutable, so both passes can use one query.
+            let mask = pages.pages_to_read()?;
             let read = |offset: usize, buffer: &mut [u8]| {
-                pages.read(offset, buffer);
-                Ok(())
+                static ZERO_CHUNK: std::sync::OnceLock<Sha256Digest> = std::sync::OnceLock::new();
+                if buffer.len() == CHUNK && !has_data(&mask, offset, CHUNK) {
+                    return Ok(*ZERO_CHUNK.get_or_init(|| Sha256Digest::of(&vec![0; CHUNK])));
+                }
+                read_sparse(&pages, &mask, offset, buffer);
+                Ok(Sha256Digest::of(buffer))
             };
             ram.push(RamImage {
                 offset: u64::MAX,
                 sha256: digest(pages.len(), read)?,
             });
+            masks.push(mask);
         }
         // How long the header is depends on the offsets, and they on it.
         let mut header = Header {
@@ -146,28 +153,33 @@ impl VmCheckpoint {
         }
         let id = Sha256Digest::of(&text);
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(path)
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut staged = tempfile::Builder::new()
+            .prefix(".ivm-save-")
+            .permissions(Permissions::from_mode(0o400))
+            .tempfile_in(parent)
             .map_err(Error::File)?;
+        let file = staged.as_file_mut();
         let mut write = || -> io::Result<()> {
             file.set_len(header.len)?;
             file.write_all(&MAGIC)?;
             file.write_all(&(text.len() as u64).to_le_bytes())?;
             file.write_all(&id.0)?;
             file.write_all(&text)?;
-            for (image, pages) in header.ram.iter().zip(self.pages()) {
-                write_sparse(&mut file, image.offset, &pages)?;
+            for ((image, pages), mask) in header.ram.iter().zip(self.pages()).zip(&masks) {
+                write_sparse(file, image.offset, &pages, mask)?;
             }
             file.sync_all()
         };
         write().map_err(Error::File)?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        // A failed write, including ENOSPC, must not consume the final
+        // name. Never replace a checkpoint published by another writer.
+        staged
+            .persist_noclobber(path)
+            .map_err(|e| Error::File(e.error))?;
         let directory = File::open(parent).map_err(Error::File)?;
         sync_dir(&directory).map_err(Error::File)?;
         Ok(id)
@@ -178,13 +190,39 @@ fn encode(header: &Header) -> Result<Vec<u8>> {
     serde_json::to_vec(header).map_err(|e| invalid(e.to_string()))
 }
 
+fn has_data(mask: &[bool], offset: usize, len: usize) -> bool {
+    mask[offset / PAGE_SIZE..(offset + len) / PAGE_SIZE].contains(&true)
+}
+
+/// Hash holes as zeros without faulting them into the guest mapping.
+fn read_sparse(pages: &FrozenPages<'_>, mask: &[bool], offset: usize, buffer: &mut [u8]) {
+    let (chunks, tail) = buffer.as_chunks_mut::<PAGE_SIZE>();
+    debug_assert!(tail.is_empty());
+    for (i, page) in chunks.iter_mut().enumerate() {
+        if mask[offset / PAGE_SIZE + i] {
+            pages.read(offset + i * PAGE_SIZE, page);
+        } else {
+            page.fill(0);
+        }
+    }
+}
+
 /// Write what is not zero.
-fn write_sparse(file: &mut File, start: u64, pages: &FrozenPages<'_>) -> io::Result<()> {
+fn write_sparse(
+    file: &mut File,
+    start: u64,
+    pages: &FrozenPages<'_>,
+    mask: &[bool],
+) -> io::Result<()> {
     let mut buffer = vec![0; CHUNK.min(pages.len())];
     let mut offset = 0;
     while offset < pages.len() {
         let buffer = &mut buffer[..CHUNK.min(pages.len() - offset)];
-        pages.read(offset, buffer);
+        if !has_data(mask, offset, buffer.len()) {
+            offset += buffer.len();
+            continue;
+        }
+        read_sparse(pages, mask, offset, buffer);
         let mut at = 0;
         while at < buffer.len() {
             let is_zero = |at: usize| buffer[at..at + PAGE_SIZE].iter().all(|&b| b == 0);
@@ -305,7 +343,8 @@ impl CheckpointFile {
             .zip(self.header.machine.region_sizes())
         {
             let read = |offset: usize, buffer: &mut [u8]| {
-                file.read_exact_at(buffer, image.offset + offset as u64)
+                file.read_exact_at(buffer, image.offset + offset as u64)?;
+                Ok(Sha256Digest::of(buffer))
             };
             if digest(size, read)? != image.sha256 {
                 return Err(invalid("the RAM was changed"));

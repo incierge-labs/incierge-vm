@@ -61,6 +61,15 @@ pub struct RestoreReport {
     pub effects_unknown: Vec<String>,
 }
 
+impl StartReport {
+    fn interrupted(&mut self, task: &Task) {
+        match task.state {
+            TaskState::Queued => self.tasks_requeued.push(task.id.clone()),
+            _ => self.tasks_held.push(task.id.clone()),
+        }
+    }
+}
+
 impl Engine {
     pub(super) fn start(&self) -> Refusable<()> {
         let start = Instant::now();
@@ -109,6 +118,7 @@ impl Engine {
                 if row.state == VmState::Gone || self.backend.identity(&row.vm).is_ok() {
                     continue;
                 }
+                self.end_record(c, &row, "recovery")?;
                 row.state = VmState::Gone;
                 c.tx.put(stream::VM, row.vm.as_str(), &row)?;
                 let lost = (row.execution, row.epoch);
@@ -121,6 +131,16 @@ impl Engine {
                     continue;
                 };
                 if task.state.is_final() || task.accepted.is_some() {
+                    continue;
+                }
+                // The outgoing execution ended when the checkpoint was queued.
+                // Its row still identifies the pending successor until activation.
+                if lost
+                    .iter()
+                    .any(|(id, _)| id.as_ref().is_some_and(|id| task.pending_handoff(id)))
+                {
+                    c.fail_attempt(&mut task, INTERRUPTED)?;
+                    report.interrupted(&task);
                     continue;
                 }
                 // VMs of an earlier attempt say nothing about the current one. One that was
@@ -206,6 +226,7 @@ impl Engine {
             // Work that is done need not be done again, only judged.
             Self::keep_results(c, task)?;
             task.agent = None;
+            task.clear_handoff();
             c.transition(task, TaskState::Queued, "a result waits for its verdict")?;
             report.tasks_requeued.push(task.id.clone());
         } else if task.state == TaskState::Waiting && awaits {
@@ -214,11 +235,7 @@ impl Engine {
             c.put_task(task)?;
         } else {
             c.fail_attempt(task, INTERRUPTED)?;
-            let list = match task.state {
-                TaskState::Queued => &mut report.tasks_requeued,
-                _ => &mut report.tasks_held,
-            };
-            list.push(task.id.clone());
+            report.interrupted(task);
         }
         Ok(())
     }
@@ -474,7 +491,7 @@ fn restore_staged(
             }
             // Rights that were given out may be in use elsewhere.
             c.end_all_executions(&mut task, "restored from a backup", Ending::Discard)?;
-            task.epoch = task.epoch.next();
+            task.advance_epoch();
             task.agent = None;
             if task.state.is_active() {
                 let next = if task.owns_grant {
@@ -498,6 +515,21 @@ fn restore_staged(
             new_keys,
             effects_unknown,
         };
+        if !manifest.complete
+            || c.tx
+                .get::<crate::cas::RestoredOmissions>(stream::CONTROL, crate::cas::OMISSIONS)?
+                .is_some()
+        {
+            let omissions = crate::cas::RestoredOmissions {
+                through: c.tx.flights()?.last,
+                sizes: manifest
+                    .omitted_binary_blobs
+                    .iter()
+                    .map(|b| (b.sha256, b.size_bytes))
+                    .collect(),
+            };
+            c.tx.put(stream::CONTROL, crate::cas::OMISSIONS, &omissions)?;
+        }
         c.tx.put(stream::CONTROL, LAST_RESTORE, &report)?;
         c.tx.put(stream::CONTROL, LEDGER_ANCHOR, &manifest.ledger_head)?;
         // The grants that this leaves behind are closed by the next start.

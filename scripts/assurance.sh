@@ -5,6 +5,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# Check PRIO_DARWIN_PROCESS and thread QoS before handling campaign records.
+python3 -B scripts/check_foreground.py
+export MallocSpaceEfficient=1
 SOURCE=$(python3 -B scripts/evidence.py campaign)
 python3 - target/assurance state "$SOURCE" <<'PYTHON'
 import hashlib, json, math, pathlib, shutil, sys
@@ -45,6 +48,10 @@ for name, planned in (("machines", 10_000), ("snapshots", 1_000)):
     # A reading that was replaced while the process settled is only in the column with the least.
     columns = [c for k in exact for c in (k, f"least {k}")]
     check(all(c in w for w in weighed for c in columns), f"{held}: columns are missing")
+    for field in ("system_compressor_bytes", "vm_compressor_mode"):
+        check(all(w.get(field, -1) >= 0 for w in weighed), f"{held}: incomplete {field} telemetry")
+        for key, sample in [("held_before", 0), ("held_halfway", len(weighed) // 2), ("held_after", -1)]:
+            check(summary["report"][key].get(field) == weighed[sample][field], f"{held}: {key} {field} mismatch")
     least = {k: min(min(w[k], w.get(f"least {k}", w[k])) for w in weighed) for k in exact}
     leaked = [k for k in exact if weighed[-1][k] > least[k]]
     check(not leaked, f"{name} leaks {leaked}")

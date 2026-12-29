@@ -21,6 +21,8 @@ pub enum RefusalCode {
     PeerNotAdmitted,
     /// The peer is not the agent that this belongs to.
     IdentityMismatch,
+    /// Policy withholds this operation even from its usual owner.
+    PermissionDenied,
     /// Only the operator of the host may do this.
     OperatorRequired,
     BudgetExceeded,
@@ -31,6 +33,7 @@ pub enum RefusalCode {
     GrantSettled,
     /// A limit other than money: tokens, VMs, or the capacity of the host.
     ResourceLimit,
+    ResourceExhausted,
     /// The goal or the rights have changed since.
     StaleEpoch,
     /// A branch that nobody has accepted tried to commit or act irreversibly.
@@ -177,7 +180,7 @@ impl NextAction {
 impl RefusalCode {
     /// In the order of their numbers in binary replies, which start with 1. New ones go
     /// to the end.
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 32] = [
         Self::InvalidRequest,
         Self::NotFound,
         Self::AlreadyExists,
@@ -208,6 +211,8 @@ impl RefusalCode {
         Self::NoDevice,
         Self::Unmeasurable,
         Self::Internal,
+        Self::ResourceExhausted,
+        Self::PermissionDenied,
     ];
 
     /// Its number in binary replies. Never zero, which stands for success.
@@ -226,13 +231,16 @@ impl RefusalCode {
         match self {
             Self::InvalidRequest | Self::AlreadyExists | Self::SequenceConflict => &[FixRequest],
             Self::NotFound | Self::WrongState | Self::AlreadyCommitted => &[Observe, FixRequest],
-            Self::PeerNotAdmitted | Self::IdentityMismatch => &[FixRequest, AskHuman],
+            Self::PeerNotAdmitted | Self::IdentityMismatch | Self::PermissionDenied => {
+                &[FixRequest, AskHuman]
+            }
             Self::OperatorRequired | Self::KillSwitchEngaged => &[AskHuman],
             Self::BudgetExceeded => &[ReduceScope, SwitchModel, RequestGrant, AskHuman],
             Self::ScopeDenied | Self::IrreversibleDenied | Self::MonotonicityViolation => {
                 &[ReduceScope, RequestGrant, AskHuman]
             }
             Self::GrantExpired | Self::GrantSettled => &[RequestGrant, AskHuman],
+            Self::ResourceExhausted => &[ReduceScope, Reconcile, AskHuman],
             Self::ResourceLimit => &[Wait, SwitchModel, ReduceScope],
             Self::StaleEpoch => &[Observe],
             Self::UncommittedBranch | Self::NotVerified => &[SubmitForVerification],

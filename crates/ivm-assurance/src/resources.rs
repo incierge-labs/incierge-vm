@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::io;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -38,6 +38,10 @@ pub struct Held {
     pub page_tables: u64,
     /// All memory that is accounted to this process, with the two above.
     pub footprint: u64,
+    /// System-wide compressor occupancy. This includes other processes and is telemetry only.
+    pub system_compressor_bytes: u64,
+    /// System-wide vm.compressor_mode at the time of sampling, also telemetry only.
+    pub vm_compressor_mode: u32,
 }
 
 impl Held {
@@ -56,6 +60,10 @@ impl Held {
             anonymous: self.anonymous.min(other.anonymous),
             page_tables: self.page_tables.min(other.page_tables),
             footprint: self.footprint.min(other.footprint),
+            system_compressor_bytes: self
+                .system_compressor_bytes
+                .min(other.system_compressor_bytes),
+            vm_compressor_mode: self.vm_compressor_mode.min(other.vm_compressor_mode),
         }
     }
 
@@ -135,6 +143,8 @@ struct Range {
 
 unsafe extern "C" {
     static mach_task_self_: u32;
+    fn mach_host_self() -> u32;
+    fn mach_port_deallocate(task: u32, port: u32) -> i32;
     fn mach_port_names(
         task: u32,
         names: *mut *mut u32,
@@ -189,6 +199,8 @@ impl Held {
             anonymous: internal + compressed,
             page_tables,
             footprint,
+            system_compressor_bytes: system_compressor_bytes()?,
+            vm_compressor_mode: compressor_mode()?,
         })
     }
 }
@@ -389,6 +401,67 @@ fn page_size() -> u64 {
     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
 }
 
+fn sysctl_u32(name: &CStr) -> io::Result<u32> {
+    let mut value = 0u32;
+    let mut len = size_of::<u32>();
+    // SAFETY: name is terminated, the output buffer has len bytes and there is no input buffer.
+    let result = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut value).cast(),
+            &mut len,
+            null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len != size_of::<u32>() {
+        return Err(io::Error::other("unexpected sysctl integer size"));
+    }
+    Ok(value)
+}
+
+fn compressor_mode() -> io::Result<u32> {
+    match sysctl_u32(c"vm.compressor_mode") {
+        // Darwin 27 exposes the setting under the compressor subtree.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => sysctl_u32(c"vm.compressor.mode"),
+        result => result,
+    }
+}
+
+fn system_compressor_bytes() -> io::Result<u64> {
+    let mut words = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: HOST_VM_INFO64_COUNT is the size of vm_statistics64 in integer_t words.
+    // Return the send right on both the success and error paths, before measuring again.
+    unsafe {
+        let mut stats: libc::vm_statistics64 = std::mem::zeroed();
+        let host = mach_host_self();
+        let code = libc::host_statistics64(
+            host,
+            libc::HOST_VM_INFO64,
+            (&raw mut stats).cast(),
+            &mut words,
+        );
+        mach(
+            "mach_port_deallocate",
+            mach_port_deallocate(mach_task_self_, host),
+        )?;
+        mach("host_statistics64", code)?;
+        compressor_bytes(words, stats.compressor_page_count)
+    }
+}
+
+fn compressor_bytes(words: u32, pages: u32) -> io::Result<u64> {
+    if words != libc::HOST_VM_INFO64_COUNT {
+        return Err(io::Error::other("incomplete HOST_VM_INFO64"));
+    }
+    u64::from(pages)
+        .checked_mul(page_size())
+        .ok_or_else(|| io::Error::other("invalid compressor byte count"))
+}
+
 /// Without those of the allocator, which splits and joins its own as it likes.
 struct Regions {
     count: u64,
@@ -582,6 +655,36 @@ mod tests {
             limits.remove(third);
             assert_eq!(files(&limits), 20_000);
         }
+    }
+
+    #[test]
+    fn compressor_mode_matches_sysctl_and_missing_readings_are_errors() {
+        let reading = ["vm.compressor_mode", "vm.compressor.mode"]
+            .into_iter()
+            .map(|name| {
+                std::process::Command::new("/usr/sbin/sysctl")
+                    .args(["-n", name])
+                    .output()
+                    .unwrap()
+            })
+            .find(|output| output.status.success())
+            .unwrap();
+        let mode: u32 = std::str::from_utf8(&reading.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(Held::now().unwrap().vm_compressor_mode, mode);
+        assert!(sysctl_u32(c"vm.ivm_missing_mode").is_err());
+        assert!(sysctl_u32(c"hw.memsize").is_err()); // 64-bit, cannot be read as a mode.
+    }
+
+    #[test]
+    fn compressor_occupancy_requires_a_complete_host_reading() {
+        let words = libc::HOST_VM_INFO64_COUNT;
+        assert_eq!(system_compressor_bytes().unwrap() % page_size(), 0);
+        assert_eq!(compressor_bytes(words, 17).unwrap(), 17 * page_size());
+        assert!(compressor_bytes(words - 1, 17).is_err());
     }
 
     #[test]

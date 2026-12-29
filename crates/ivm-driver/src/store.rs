@@ -75,6 +75,14 @@ impl SnapshotStore {
         Ok(id)
     }
 
+    /// Remove the stored tree after its owner has established that no capture
+    /// still needs it. The caller must have exclusive use of this store.
+    pub fn remove_unreferenced(&mut self, id: &SnapshotId) -> Result<(), BackendError> {
+        self.manifest(id)?;
+        self.cache().remove(id);
+        Ok(tree::remove(&self.snapshots.join(id.as_str()))?)
+    }
+
     /// Create the new directory `dst` as a clone of snapshot `id`.
     pub fn checkout(&self, id: &SnapshotId, dst: &Path) -> Result<(), BackendError> {
         self.manifest(id)?;
@@ -186,4 +194,35 @@ impl Drop for Staging {
     fn drop(&mut self) {
         let _ = tree::remove(self.0.path());
     }
+}
+
+#[test]
+fn removing_a_tree_invalidates_the_cache_and_preserves_its_clones() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(workspace.join("file"), b"data").unwrap();
+    let mut store = SnapshotStore::open(root.path().join("store")).unwrap();
+    let snapshot = store.capture(&workspace).unwrap();
+    let cloned = root.path().join("cloned");
+    store.checkout(&snapshot, &cloned).unwrap();
+    store.remove_unreferenced(&snapshot).unwrap();
+    assert!(
+        !store
+            .snapshots
+            .join(snapshot.as_str())
+            .try_exists()
+            .unwrap()
+    );
+    assert!(matches!(
+        store.diff(&snapshot, &workspace),
+        Err(BackendError::SnapshotNotFound(_))
+    ));
+    assert!(matches!(
+        store.remove_unreferenced(&snapshot),
+        Err(BackendError::SnapshotNotFound(_))
+    ));
+    assert_eq!(fs::read(cloned.join("file")).unwrap(), b"data");
+    assert_eq!(store.capture(&workspace).unwrap(), snapshot);
+    store.verify(&snapshot).unwrap();
 }

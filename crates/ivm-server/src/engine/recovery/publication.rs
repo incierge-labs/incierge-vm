@@ -219,22 +219,24 @@ fn finish(
     {
         return Err(failed("the restored history changed"));
     }
-    let artifacts = if present(&layout.artifacts())? {
-        backup::digests(&layout.artifacts(), false)?
-    } else {
-        BTreeMap::new()
-    };
-    let expected_artifacts = record
-        .manifest
-        .files
-        .iter()
-        .filter_map(|(path, digest)| {
-            path.strip_prefix("artifacts/")
-                .map(|name| (name.to_owned(), *digest))
-        })
-        .collect::<BTreeMap<_, _>>();
-    if artifacts != expected_artifacts {
-        return Err(failed("the restored artifacts changed"));
+    for (dir, prefix) in [(layout.artifacts(), "artifacts/"), (layout.cas(), "cas/")] {
+        let artifacts = if present(&dir)? {
+            backup::digests(&dir, false)?
+        } else {
+            BTreeMap::new()
+        };
+        let expected_artifacts = record
+            .manifest
+            .files
+            .iter()
+            .filter_map(|(path, digest)| {
+                path.strip_prefix(prefix)
+                    .map(|name| (name.to_owned(), *digest))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if artifacts != expected_artifacts {
+            return Err(failed("the restored artifacts changed"));
+        }
     }
     let spine = Spine::open(layout.spine())?;
     if spine.head() != record.stopped_head

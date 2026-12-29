@@ -32,7 +32,7 @@
 //! snapshot or another VM shares stay in RAM as long as those need them.
 //!
 //! Like with [`DirBackend`](crate::DirBackend), only the WAG ledger survives a
-//! restart. Snapshots are kept until then.
+//! restart. Snapshots are kept until then unless released.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -113,6 +113,7 @@ type Job = Box<dyn FnOnce(&mut Hardware) + Send>;
 type Controls = Arc<Mutex<HashMap<VmId, HostDevices>>>;
 
 pub struct VmmBackend {
+    kernel_digest: Sha256Digest,
     controls: Controls,
     /// `None` only while dropping.
     jobs: Option<mpsc::Sender<Job>>,
@@ -189,6 +190,7 @@ impl VmmBackend {
         // If this fails, the thread is about to end, or has.
         let (cancel, controls) = started.recv().map_err(|_| gone())??;
         Ok(Self {
+            kernel_digest: Sha256Digest::of(kernel),
             controls,
             jobs: Some(jobs),
             thread: Some(thread),
@@ -325,9 +327,19 @@ impl SandboxBackend for VmmBackend {
         self.on_hardware(move |hw| hw.create(&spec, assignment.as_ref()))
     }
 
+    fn workspace_root(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        let vm = vm.clone();
+        self.on_hardware(move |hw| Ok(live(&mut hw.vms, &vm)?.workspace.clone()))
+    }
+
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {
         let vm = vm.clone();
         self.on_hardware(move |hw| hw.snapshot(&vm))
+    }
+
+    fn release_snapshot(&self, id: &SnapshotId) -> Result<(), BackendError> {
+        let id = id.clone();
+        self.on_hardware(move |hw| hw.release_snapshot(&id))
     }
 
     fn fork(&self, req: &ForkRequest) -> Result<(), BackendError> {
@@ -376,6 +388,33 @@ impl SandboxBackend for VmmBackend {
     fn resume(&self, vm: &VmId) -> Result<(), BackendError> {
         let vm = vm.clone();
         self.on_hardware(move |hw| hw.resume(&vm))
+    }
+
+    fn environment_digest(&self) -> Option<Sha256Digest> {
+        Some(self.kernel_digest)
+    }
+
+    fn reassign(&self, identity: &ExecutionIdentity) -> Result<(), BackendError> {
+        let identity = identity.clone();
+        self.on_hardware(move |hw| {
+            let sandbox = live(&mut hw.vms, identity.branch.vm())?;
+            if sandbox.machine.identity().authority() != identity.branch.authority() {
+                return Err(BackendError::InvalidRequest(
+                    "branch authority changed".into(),
+                ));
+            }
+            if sandbox.machine.identity() != &identity.branch {
+                sandbox
+                    .machine
+                    .succeed(identity.branch.clone(), identity.epoch)
+                    .map_err(hypervisor)?;
+            }
+            sandbox
+                .devices
+                .bus
+                .rebind(identity)
+                .map_err(|e| BackendError::Hypervisor(e.to_string()))
+        })
     }
 
     /// Waits for the `exec` that is running.
@@ -473,6 +512,7 @@ fn mount(
                     secrets,
                     shelf.clone(),
                 )
+                .polling()
             })
         },
     );
@@ -853,6 +893,21 @@ impl<'vm> Hardware<'vm> {
         publish(&self.logs, id, &mut sandbox.tap);
         self.snapshots.insert(name.clone(), snapshot);
         Ok(name)
+    }
+
+    fn release_snapshot(&mut self, id: &SnapshotId) -> Result<(), BackendError> {
+        // Machine checkpoints have unique names, but identical workspaces
+        // share an APFS tree. Both are owned by this hardware thread.
+        let tree = self.snapshot_of(id)?.tree.clone();
+        let shared = self
+            .snapshots
+            .iter()
+            .any(|(other, snapshot)| other != id && snapshot.tree == tree);
+        if !shared {
+            self.files.store.remove_unreferenced(&tree)?;
+        }
+        self.snapshots.remove(id);
+        Ok(())
     }
 
     fn fork(
@@ -1344,6 +1399,37 @@ fn pausing() -> (
         ],
     };
     (turn, root, backend, id, request)
+}
+
+#[test]
+fn releasing_machine_checkpoints_removes_only_the_last_shared_tree() {
+    let (_turn, root, backend, vm, _) = pausing();
+    let first = backend.snapshot(&vm).unwrap();
+    let second = backend.snapshot(&vm).unwrap();
+    assert_ne!(first, second);
+    let count = || {
+        fs::read_dir(root.path().join("vm/store/snapshots"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(count(), 1);
+    backend.release_snapshot(&second).unwrap();
+    assert_eq!(count(), 1);
+    assert!(matches!(
+        backend.rollback(&vm, &second),
+        Err(BackendError::SnapshotNotFound(_))
+    ));
+    backend.rollback(&vm, &first).unwrap();
+    backend.release_snapshot(&first).unwrap();
+    assert_eq!(count(), 0);
+    assert!(matches!(
+        backend.release_snapshot(&first),
+        Err(BackendError::SnapshotNotFound(_))
+    ));
+    assert!(matches!(
+        backend.diff(&vm, &first),
+        Err(BackendError::SnapshotNotFound(_))
+    ));
 }
 
 #[test]

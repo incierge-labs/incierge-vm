@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::ops::Range;
 use std::ptr::{self, NonNull};
+use std::sync::Arc;
 
 use rustix::mm::{MapFlags, ProtFlags, mmap_anonymous, munmap};
 
@@ -24,8 +25,86 @@ pub const PAGE_SIZE: usize = 16 << 10;
 pub struct HostPages {
     ptr: NonNull<u8>,
     len: usize,
-    /// Pages that do not exist yet are zero, rather than in a file or unknown.
-    zero_fill: bool,
+    /// Pages that may have file data even when absent from RAM and swap.
+    /// Anonymous mappings need no bitmap. Snapshots share it until a remap.
+    file_data: FileData,
+}
+
+/// Dense regions and regions containing only holes need no allocation.
+#[derive(Clone)]
+enum FileData {
+    Uniform(bool),
+    Mixed(Arc<[bool]>),
+}
+
+impl FileData {
+    fn from_pages(pages: &[bool]) -> Self {
+        if let Some(&first) = pages.first()
+            && pages.contains(&!first)
+        {
+            Self::Mixed(pages.into())
+        } else {
+            Self::Uniform(pages.first().copied().unwrap_or(false))
+        }
+    }
+
+    fn part(&self, pages: Range<usize>) -> Self {
+        match self {
+            Self::Uniform(value) => Self::Uniform(*value),
+            Self::Mixed(data) => Self::from_pages(&data[pages]),
+        }
+    }
+
+    fn replace(&mut self, pages: Range<usize>, total: usize, from: &Self, first: usize) {
+        if let Self::Uniform(value) = self {
+            if matches!(from, Self::Uniform(other) if other == value) {
+                return;
+            }
+            *self = Self::Mixed(vec![*value; total].into());
+        }
+        if let Self::Mixed(data) = self {
+            let updated = &mut Arc::make_mut(data)[pages];
+            match from {
+                Self::Uniform(value) => updated.fill(*value),
+                Self::Mixed(source) => {
+                    updated.copy_from_slice(&source[first..first + updated.len()])
+                }
+            }
+        }
+    }
+}
+
+/// The unlinked verified clone has no other users of its seek position.
+/// A partial page of data counts as a whole page. If the filesystem cannot
+/// establish the extent map, preserve all bytes.
+fn file_pages(file: &File, offset: u64, len: usize) -> Vec<bool> {
+    use rustix::fs::{SeekFrom, seek};
+    let mut pages = vec![false; len / PAGE_SIZE];
+    let end = offset + len as u64;
+    let mut at = offset;
+    while at < end {
+        let data = match seek(file, SeekFrom::Data(at)) {
+            Ok(start) if start >= end => break,
+            Ok(start) if start >= at => start,
+            Err(rustix::io::Errno::NXIO) => break,
+            _ => {
+                pages.fill(true);
+                break;
+            }
+        };
+        let hole = match seek(file, SeekFrom::Hole(data)) {
+            Ok(hole) if hole > data => hole.min(end),
+            _ => {
+                pages.fill(true);
+                break;
+            }
+        };
+        let first = (data - offset) as usize / PAGE_SIZE;
+        let last = ((hole - offset) as usize).div_ceil(PAGE_SIZE);
+        pages[first..last].fill(true);
+        at = hole;
+    }
+    pages
 }
 
 impl HostPages {
@@ -46,7 +125,7 @@ impl HostPages {
         Ok(Self {
             ptr,
             len,
-            zero_fill: true,
+            file_data: FileData::Uniform(false),
         })
     }
 
@@ -59,7 +138,7 @@ impl HostPages {
         Ok(Self {
             ptr,
             len: self.len,
-            zero_fill: self.zero_fill,
+            file_data: self.file_data.clone(),
         })
     }
 
@@ -78,7 +157,9 @@ impl HostPages {
         Ok(Self {
             ptr: ptr.expect("the zero page is never mapped"),
             len: part.len(),
-            zero_fill: self.zero_fill,
+            file_data: self
+                .file_data
+                .part(part.start / PAGE_SIZE..part.end / PAGE_SIZE),
         })
     }
 
@@ -92,7 +173,12 @@ impl HostPages {
         // different mappings. There are no references into either.
         unsafe { sys::replace_pages(self.at(part.start), source.at(offset), len) }
             .map_err(Error::Snapshot)?;
-        self.zero_fill &= source.zero_fill;
+        self.file_data.replace(
+            part.start / PAGE_SIZE..part.end / PAGE_SIZE,
+            self.len / PAGE_SIZE,
+            &source.file_data,
+            offset / PAGE_SIZE,
+        );
         Ok(())
     }
 
@@ -116,7 +202,7 @@ impl HostPages {
         Ok(Self {
             ptr,
             len,
-            zero_fill: false,
+            file_data: FileData::from_pages(&file_pages(file, offset, len)),
         })
     }
 
@@ -127,8 +213,24 @@ impl HostPages {
         Ok(Self {
             ptr,
             len,
-            zero_fill: false,
+            // entry() exports only zero-fill backing.
+            file_data: FileData::Uniform(false),
         })
+    }
+
+    fn pages_to_read(&self) -> Result<Vec<bool>> {
+        // SAFETY: this is a page-aligned mapping of this size.
+        let mut exists = unsafe { mach::resident_pages(self.as_ptr(), self.len) }?;
+        match &self.file_data {
+            FileData::Uniform(false) => {}
+            FileData::Uniform(true) => exists.fill(true),
+            FileData::Mixed(data) => {
+                for (page, &backed) in exists.iter_mut().zip(data.iter()) {
+                    *page |= backed;
+                }
+            }
+        }
+        Ok(exists)
     }
 
     /// A copy that shares nothing. Pages that are zero take up nothing in it.
@@ -138,12 +240,7 @@ impl HostPages {
     /// exists. This has none.
     pub fn flatten(&self) -> Result<Self> {
         let mut flat = Self::new(self.len)?;
-        let exists = if self.zero_fill {
-            // SAFETY: this is a page-aligned mapping of this size.
-            unsafe { mach::resident_pages(self.as_ptr(), self.len) }?
-        } else {
-            vec![true; self.len / PAGE_SIZE]
-        };
+        let exists = self.pages_to_read()?;
         let mut page = vec![0; PAGE_SIZE];
         for (n, _) in exists.iter().enumerate().filter(|(_, exists)| **exists) {
             self.read(n * PAGE_SIZE, &mut page);
@@ -180,10 +277,13 @@ impl HostPages {
     /// Let others map this. It must not be written to any more.
     pub fn entry(&self) -> Result<MemoryEntry> {
         // SAFETY: this is a page-aligned mapping of this size.
-        if let Some(entry) = unsafe { MemoryEntry::new(self.as_ptr(), self.len) }? {
+        if matches!(self.file_data, FileData::Uniform(false))
+            && let Some(entry) = unsafe { MemoryEntry::new(self.as_ptr(), self.len) }?
+        {
             return Ok(entry);
         }
-        // Parts were replaced, so it consists of several objects.
+        // A single entry cannot carry several objects, or describe which
+        // nonresident pages have file data when the receiver has no file.
         let whole = self.flatten()?;
         // SAFETY: as above. The entry keeps the memory.
         unsafe { MemoryEntry::new(whole.as_ptr(), whole.len) }?.ok_or(Error::Mach {
@@ -254,6 +354,10 @@ impl<'a> FrozenPages<'a> {
         Self(pages)
     }
 
+    pub fn pages_to_read(&self) -> Result<Vec<bool>> {
+        self.0.pages_to_read()
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -275,6 +379,70 @@ impl Drop for HostPages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_data_survives_sparse_compaction_and_private_writes() {
+        use rustix::fs::{CWD, CloneFlags, fclonefileat};
+        use std::os::unix::fs::FileExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = File::create_new(dir.path().join("source")).unwrap();
+        // APFS may allocate smaller gaps densely. Confirm the real hole.
+        let len = 32 << 20;
+        let last = len / PAGE_SIZE - 1;
+        file.set_len(len as u64).unwrap();
+        file.write_all_at(b"tail", (len - 4) as u64).unwrap();
+        file.sync_all().unwrap();
+        // A fresh APFS clone has the bytes on disk without the source's
+        // cached pages. Do not touch those bytes through either mapping yet.
+        let path = dir.path().join("cold");
+        fclonefileat(&file, CWD, &path, CloneFlags::empty()).unwrap();
+        let cold = File::open(path).unwrap();
+        let original = HostPages::map_file(&cold, 0, len).unwrap();
+        assert_eq!(original.count_pages().unwrap().resident, 0);
+        // Check the cold mapping before the first write can trigger file
+        // readahead. Only the last page contains any data.
+        let mapped = original.pages_to_read().unwrap();
+        assert!(mapped[last]);
+        assert!(!mapped[..last].contains(&true));
+        let mut private = original.snapshot().unwrap();
+        private.write(PAGE_SIZE, b"data");
+        assert!(private.pages_to_read().unwrap()[1]);
+        let flat = private.flatten().unwrap();
+        let mut bytes = vec![0; PAGE_SIZE];
+        for n in 0..=last {
+            flat.read(n * PAGE_SIZE, &mut bytes);
+            if n == 1 {
+                assert_eq!(&bytes[..4], b"data");
+                bytes[..4].fill(0);
+            } else if n == last {
+                assert_eq!(&bytes[PAGE_SIZE - 4..], b"tail");
+                bytes[PAGE_SIZE - 4..].fill(0);
+            }
+            assert!(bytes.iter().all(|&b| b == 0));
+        }
+        let mut untouched = [1; 4];
+        original.read(PAGE_SIZE, &mut untouched);
+        assert_eq!(untouched, [0; 4]);
+
+        // Remapping the tail transfers its file extent with it. Replacing it
+        // with anonymous memory must in turn remove that extent.
+        let mut remapped = HostPages::new(len).unwrap();
+        remapped
+            .replace(0..PAGE_SIZE, &original, len - PAGE_SIZE)
+            .unwrap();
+        assert!(remapped.pages_to_read().unwrap()[0]);
+        let empty = HostPages::new(PAGE_SIZE).unwrap();
+        remapped.replace(0..PAGE_SIZE, &empty, 0).unwrap();
+        assert!(!remapped.pages_to_read().unwrap()[0]);
+    }
+
+    #[test]
+    fn unavailable_extents_do_not_imply_holes() {
+        use std::os::fd::OwnedFd;
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let file = File::from(OwnedFd::from(reader));
+        assert_eq!(file_pages(&file, 0, 2 * PAGE_SIZE), [true, true]);
+    }
 
     #[test]
     fn frozen_readers_see_the_checkpoint_while_the_copy_changes() {

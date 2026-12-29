@@ -3448,6 +3448,7 @@ mod tests {
         config.limits.worker = Duration::from_secs(120);
         config.workers = Some(Substrate {
             program: "/bin/bash".into(),
+            uses_virtualization_framework: false,
             args: vec!["-c".into(), "read -t 120".into()],
             readable: Vec::new(),
             format: Format::Opaque,
@@ -3982,6 +3983,7 @@ mod tests {
             config.limits.worker = limit;
             config.workers = Some(Substrate {
                 program: "/bin/bash".into(),
+                uses_virtualization_framework: false,
                 args: vec!["-c".into(), script.clone().into()],
                 readable: Vec::new(),
                 format: Format::Opaque,
@@ -4009,6 +4011,7 @@ mod tests {
             config.limits.worker = Duration::from_secs(1);
             config.workers = Some(Substrate {
                 program: "/bin/bash".into(),
+                uses_virtualization_framework: false,
                 args: vec!["-c".into(), script.clone().into()],
                 readable: Vec::new(),
                 format: Format::Opaque,
@@ -4555,6 +4558,7 @@ mod tests {
         let mut config = config(dir.path());
         config.workers = Some(Substrate {
             program: "/bin/bash".into(),
+            uses_virtualization_framework: false,
             args: vec!["-c".into(), script.into()],
             readable: Vec::new(),
             format: Format::Opaque,
@@ -4749,6 +4753,7 @@ mod tests {
             config.services = vec![named("service", is_sound)];
             config.workers = Some(Substrate {
                 program: "/bin/bash".into(),
+                uses_virtualization_framework: false,
                 args: vec!["-c".into(), script.clone().into()],
                 readable: Vec::new(),
                 format: Format::Opaque,

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::identity::BranchIdentity;
+use crate::identity::{BranchIdentity, ExecutionIdentity};
 use crate::types::{
     DiffEntry, ExecReceipt, ExecRequest, ExecutionId, ForkRequest, SnapshotId, TapEvent, VmId,
     VmSpec,
@@ -21,6 +21,8 @@ pub enum BackendError {
     VmExists(VmId),
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+    #[error("resource exhausted: {0}")]
+    ResourceExhausted(String),
     #[error(transparent)]
     Wag(#[from] WagError),
     #[error(transparent)]
@@ -54,11 +56,33 @@ pub trait EffectOutbox: Send + Sync {
     fn hold(&self, effect: HeldEffect) -> Result<(), String>;
 }
 
-/// Operator-selected, fixed-address egress. Guests can only refer to a name.
+/// A numeric address keeps its existing representation. The resolver can
+/// choose an IP for a named destination, never its port or policy.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(untagged, deny_unknown_fields)]
+pub enum EndpointAddress {
+    Fixed(std::net::SocketAddr),
+    Dns {
+        host: String,
+        port: u16,
+        ttl: std::time::Duration,
+        #[serde(default)]
+        allow_local: bool,
+    },
+}
+
+impl From<std::net::SocketAddr> for EndpointAddress {
+    fn from(address: std::net::SocketAddr) -> Self {
+        Self::Fixed(address)
+    }
+}
+
+/// Operator-selected egress. Guests can only refer to a name.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Endpoint {
-    pub address: std::net::SocketAddr,
+    pub address: EndpointAddress,
     pub cost_micro_usd: u64,
 }
 pub type Destinations = std::collections::BTreeMap<String, Endpoint>;
@@ -106,8 +130,23 @@ pub trait SandboxBackend: Send + Sync {
         ))
     }
 
+    /// Host-only path for recording a quiescent workspace under the VM lock.
+    fn workspace_root(&self, _vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        Err(BackendError::InvalidRequest(
+            "workspace capture unavailable".into(),
+        ))
+    }
+
     /// Capture the current state of `vm` as an immutable snapshot.
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError>;
+
+    /// Undo one successful capture when its owner could not be recorded.
+    /// Other captures of the same contents must remain usable.
+    fn release_snapshot(&self, _id: &SnapshotId) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest(
+            "snapshot release unavailable".into(),
+        ))
+    }
 
     /// Create `req.child` from the current state of `req.parent`. Later changes
     /// in either VM must not be visible in the other.
@@ -139,6 +178,24 @@ pub trait SandboxBackend: Send + Sync {
     /// `vm` is about to be used again.
     fn resume(&self, _vm: &VmId) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    /// Rebind an existing, quiescent VM to a host-authorized successor.
+    /// Repeating an assignment is safe. Never promote a hypothesis to root.
+    fn reassign(&self, _identity: &ExecutionIdentity) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest(
+            "session transfer unavailable".into(),
+        ))
+    }
+
+    /// Can this parked machine be recovered across a daemon restart?
+    fn persistent_suspension(&self, _vm: &VmId) -> bool {
+        false
+    }
+
+    /// Identity of the execution environment. Unknown precludes experience reads.
+    fn environment_digest(&self) -> Option<crate::Sha256Digest> {
+        None
     }
 
     /// Which line of computation `vm` is on, and what it may do. Forks and
@@ -182,8 +239,16 @@ impl<T: SandboxBackend + ?Sized> SandboxBackend for Arc<T> {
         (**self).control_device(vm, control)
     }
 
+    fn workspace_root(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        (**self).workspace_root(vm)
+    }
+
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {
         (**self).snapshot(vm)
+    }
+
+    fn release_snapshot(&self, id: &SnapshotId) -> Result<(), BackendError> {
+        (**self).release_snapshot(id)
     }
 
     fn fork(&self, req: &ForkRequest) -> Result<(), BackendError> {
@@ -216,6 +281,18 @@ impl<T: SandboxBackend + ?Sized> SandboxBackend for Arc<T> {
 
     fn resume(&self, vm: &VmId) -> Result<(), BackendError> {
         (**self).resume(vm)
+    }
+
+    fn reassign(&self, identity: &ExecutionIdentity) -> Result<(), BackendError> {
+        (**self).reassign(identity)
+    }
+
+    fn persistent_suspension(&self, vm: &VmId) -> bool {
+        (**self).persistent_suspension(vm)
+    }
+
+    fn environment_digest(&self) -> Option<crate::Sha256Digest> {
+        (**self).environment_digest()
     }
 
     fn identity(&self, vm: &VmId) -> Result<BranchIdentity, BackendError> {
@@ -317,5 +394,9 @@ mod tests {
         assert_eq!(out, Some(b"ok".to_vec()));
         assert_eq!(inner.management_calls.load(Ordering::Relaxed), 1);
         assert_eq!(inner.control_calls.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            dyn_arc.release_snapshot(&SnapshotId::new("unknown").unwrap()),
+            Err(BackendError::InvalidRequest(_))
+        ));
     }
 }

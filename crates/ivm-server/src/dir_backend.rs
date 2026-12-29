@@ -11,7 +11,7 @@
 //!
 //! VMs, snapshots and tap logs belong to the backend instance; only the WAG
 //! ledger survives a restart. Snapshots are content-addressed, shared by all
-//! VMs and kept until the state directory is deleted.
+//! VMs and kept until released or the state directory is deleted.
 
 use std::collections::HashMap;
 use std::fs;
@@ -50,12 +50,17 @@ impl VmSlot {
     }
 }
 
+struct StoredSnapshot {
+    manifest: Arc<Manifest>,
+    captures: usize,
+}
+
 pub struct DirBackend {
     root: PathBuf,
     ledger: WagLedger,
     /// Slots are never removed once their VM existed, so ids are not reused.
     vms: Mutex<HashMap<VmId, Arc<VmSlot>>>,
-    snapshots: Mutex<HashMap<SnapshotId, Arc<Manifest>>>,
+    snapshots: Mutex<HashMap<SnapshotId, StoredSnapshot>>,
     next_path: AtomicU64,
     gate: Arc<Gate>,
     /// See [`Confinement::hidden`].
@@ -162,7 +167,7 @@ impl DirBackend {
     fn manifest(&self, id: &SnapshotId) -> Result<Arc<Manifest>, BackendError> {
         lock(&self.snapshots)
             .get(id)
-            .cloned()
+            .map(|snapshot| Arc::clone(&snapshot.manifest))
             .ok_or_else(|| BackendError::SnapshotNotFound(id.clone()))
     }
 
@@ -188,6 +193,10 @@ impl SandboxBackend for DirBackend {
             source.as_deref(),
             json!({"event": "created", "spec": spec}),
         )
+    }
+
+    fn workspace_root(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        self.with_vm(vm, |_, path| Ok(path.to_path_buf()))
     }
 
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {
@@ -224,8 +233,15 @@ impl SandboxBackend for DirBackend {
                         let _ = tree::remove(&staging);
                         return Err(e.into());
                     }
-                    snapshots.insert(id.clone(), Arc::new(manifest));
                 }
+                // Restoring a damaged copy also preserves its previous owners.
+                let snapshot = snapshots
+                    .entry(id.clone())
+                    .or_insert_with(|| StoredSnapshot {
+                        manifest: Arc::new(manifest),
+                        captures: 0,
+                    });
+                snapshot.captures += 1;
             }
             slot.record(
                 TapEventKind::Lifecycle,
@@ -233,6 +249,20 @@ impl SandboxBackend for DirBackend {
             );
             Ok(id)
         })
+    }
+
+    fn release_snapshot(&self, id: &SnapshotId) -> Result<(), BackendError> {
+        let mut snapshots = lock(&self.snapshots);
+        let snapshot = snapshots
+            .get_mut(id)
+            .ok_or_else(|| BackendError::SnapshotNotFound(id.clone()))?;
+        if snapshot.captures > 1 {
+            snapshot.captures -= 1;
+        } else {
+            tree::remove(&self.snapshot_path(id))?;
+            snapshots.remove(id);
+        }
+        Ok(())
     }
 
     /// A VM that runs no command is a directory, which takes up neither RAM nor CPU.
@@ -483,6 +513,32 @@ impl SandboxBackend for DirBackend {
         Ok(())
     }
 
+    fn reassign(&self, identity: &ivm_proto::ExecutionIdentity) -> Result<(), BackendError> {
+        self.with_vm(identity.branch.vm(), |slot, _| {
+            let mut current = lock(&slot.identity);
+            if current.authority() != identity.branch.authority() {
+                return Err(BackendError::InvalidRequest(
+                    "branch authority changed".into(),
+                ));
+            }
+            *current = identity.branch.clone();
+            slot.record(
+                TapEventKind::Lifecycle,
+                json!({"event":"reassigned","identity":identity}),
+            );
+            Ok(())
+        })
+    }
+
+    fn environment_digest(&self) -> Option<Sha256Digest> {
+        // A reference host worker runs against this system shell and sandbox.
+        let mut env = b"ivm.directory.v1".to_vec();
+        for tool in ["/bin/sh", "/usr/bin/sandbox-exec"] {
+            env.extend_from_slice(&fs::read(tool).ok()?);
+        }
+        Some(Sha256Digest::of(&env))
+    }
+
     fn identity(&self, vm: &VmId) -> Result<BranchIdentity, BackendError> {
         // Not `with_vm`, which would wait for a running `exec`.
         let slot = self.slot(vm)?;
@@ -581,6 +637,34 @@ mod tests {
 
         backend.destroy(&id).unwrap();
         assert_destroyed(&backend, &id, &path);
+    }
+
+    #[test]
+    fn releasing_one_capture_preserves_another_owner_of_the_same_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let (backend, vm) = backend_with_vm(root.path());
+        let backend = Arc::new(backend);
+        let file = workspace(&backend, &vm).join("file");
+        fs::write(&file, "retained").unwrap();
+        let owned = backend.snapshot(&vm).unwrap();
+        let extra = backend.snapshot(&vm).unwrap();
+        assert_eq!(owned, extra);
+        backend.release_snapshot(&extra).unwrap();
+        fs::write(&file, "changed").unwrap();
+        backend.rollback(&vm, &owned).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"retained");
+
+        backend.release_snapshot(&owned).unwrap();
+        assert!(!backend.snapshot_path(&owned).try_exists().unwrap());
+        assert!(matches!(
+            backend.diff(&vm, &owned),
+            Err(BackendError::SnapshotNotFound(_))
+        ));
+        assert!(matches!(
+            backend.release_snapshot(&owned),
+            Err(BackendError::SnapshotNotFound(_))
+        ));
+        assert_eq!(fs::read(&file).unwrap(), b"retained");
     }
 
     #[test]

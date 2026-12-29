@@ -30,6 +30,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 3600);
 /// What the control plane looks like from a distance.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Status {
+    #[serde(default)]
+    pub last_hot_rebuild_ms: Option<u64>,
     pub version: String,
     pub run: String,
     pub kill_switch: Option<KillSwitch>,
@@ -126,6 +128,7 @@ impl Engine {
             let executions: Vec<Execution> = c.tx.list(stream::EXECUTION)?;
             let operations: Vec<Operation> = c.tx.list(stream::OPERATION)?;
             Ok(Status {
+                last_hot_rebuild_ms: self.spine.last_hot_rebuild_ms,
                 version: env!("CARGO_PKG_VERSION").into(),
                 run: self.run.clone(),
                 kill_switch: c.tx.get(stream::CONTROL, KILL_SWITCH)?,
@@ -212,7 +215,20 @@ impl Engine {
         let mut with_bodies: Vec<_> = rows.into_iter().zip(last_bodies).map(with_body).collect();
         Ok(self.spine.read_by(deadline, |tx| {
             let c = Change::new(tx, false);
-            with_bodies.retain(|(row, body)| c.may_see(caller, row, body));
+            let clean = c.clean_worker(caller).unwrap_or(true);
+            with_bodies.retain(|(row, body)| {
+                // Never return a prior atom through the event cursor when
+                // the worker's selected read set is empty.
+                if clean
+                    && !matches!(
+                        row.stream.as_str(),
+                        stream::CONTROL | stream::AGENT | stream::TASK
+                    )
+                {
+                    return false;
+                }
+                c.may_see(caller, row, body)
+            });
             Ok(with_bodies.into_iter().map(|(row, _)| row).collect())
         })?)
     }
@@ -227,7 +243,10 @@ impl Engine {
         task: Option<&TaskId>,
         grant_jti: Option<&str>,
     ) -> ActionableRefusal {
-        if refusal.refusal_code == RefusalCode::IdentityMismatch {
+        if matches!(
+            refusal.refusal_code,
+            RefusalCode::IdentityMismatch | RefusalCode::PermissionDenied
+        ) {
             return refusal;
         }
         let of_vm = self.vm(caller, vm).ok().flatten().map(|(row, _)| row.task);
@@ -315,7 +334,9 @@ impl Change<'_, '_> {
             stream::EVIDENCE | stream::CALL => is_own_execution(),
             stream::OPERATION => is_ok(body, |o: Operation| controls(&o.task)),
             stream::SUBMISSION => is_ok(body, |s: Submission| controls(&s.task)),
-            stream::EXPERIENCE => is_ok(body, |e: ExperienceRow| controls(&e.task)),
+            // Raw flight and sealed experience rows contain private evidence.
+            // Workers use the filtered flight.list and reuse.list views.
+            stream::FLIGHT | stream::EXPERIENCE => false,
             stream::RECEIPT => is_ok(body, |r: Sealed<Receipt>| controls(&r.value.task)),
             stream::TOKENS => is_ok(body, |t: TokenReservation| controls(&t.task)),
             stream::GRANT => is_ok(body, |g: GrantRow| g.holders.contains(&caller.agent)),

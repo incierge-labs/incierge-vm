@@ -16,8 +16,8 @@ use ivm_server::engine::{Layout, check_grants, engage_offline, restore, resume_r
 use ivm_server::server::MAX_REQUEST_BYTES;
 use ivm_server::upgrade::{self, Lifeline, UpgradeReport};
 use ivm_server::{
-    Bridge, Client, ClientError, DirBackend, Jobs, Reconnecting, Server, Service, VmmBackend, rpc,
-    spine,
+    Bridge, Client, ClientError, DirBackend, Jobs, Reconnecting, Server, VmmBackend, lifecycle,
+    rpc, spine,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -25,6 +25,18 @@ use serde_json::{Value, json};
 const USAGE: &str = "\
 usage:
   ivm --schema                        print all methods and types as JSON Schema
+
+  ivm env-check [--json] [STATE_DIR] check macOS, signing, APFS, QoS and capacity for a Linux worker
+                                      (default STATE_DIR is ., socket is STATE_DIR/ivm.sock)
+  ivm export-data LEDGER DEST [--scrub-verify] [--require-complete] [--redaction-input PATH]...
+                                      export a stopped daemon's signed data to a new directory
+                                      (scrub verification always runs, verify with verify-backup)
+  ivm purge-data LEDGER --confirm [--state-dir PATH | --allow-missing-runtime]
+                                      delete this ledger, control data and tracked VM state offline
+  ivm uninstall PREFIX LEDGER [--dry-run | --confirm] [--purge-data]
+                                      preview by default. Remove PREFIX/bin/{ivm,ivm-court} and
+                                      PREFIX/Library/LaunchAgents/jp.incierge.ivm.plist offline.
+                                      Keep data unless --purge-data is explicitly requested.
 
   ivm ledger-init LEDGER              create an empty WAG ledger
   ivm grant LEDGER GRANT_JSON         issue a root grant, or a child of its parent_jti
@@ -38,10 +50,15 @@ usage:
                                       ELF file KERNEL; needs entitlements.plist. With
                                       `fleet` in CONFIG it also runs jobs by itself, and
                                       keeps their state in LEDGER.fleet
+  ivm serve-linux SOCKET STATE_DIR LEDGER LINUX_KERNEL INITRAMFS [CONFIG]
+                                      run Linux workers and recover sealed suspensions
   ivm vmm-worker KERNEL HEAP REGISTRY
                                       run one of their machines; only for the daemon
 
   ivm call SOCKET METHOD PARAMS_JSON  call a method, e.g. vm.destroy '{\"vm\": \"a\"}'
+  ivm call SOCKET task.register|task.claim PARAMS_JSON --reuse-mode MODE
+                                      MODE is clean-room, resume, fork or experience-reuse
+  ivm handoff SOCKET PACKET_JSON       transfer a checkpoint to another registered agent
   ivm operator SOCKET LEDGER METHOD PARAMS_JSON
                                       the same, as the operator, e.g. kill.release
   ivm status SOCKET
@@ -99,7 +116,13 @@ fn operator_token(ledger: &str) -> Result<String> {
 }
 
 fn call(socket: &str, method: &str, params: Value) -> Result<()> {
-    print(&Client::connect(socket)?.call(method, params)?)
+    let mut client = Client::connect(socket)?;
+    if method != "agent.register"
+        && let Some((agent, token)) = agent()?
+    {
+        client.call("agent.register", json!({"agent":agent, "token":token}))?;
+    }
+    print(&client.call(method, params)?)
 }
 
 fn call_as_operator(socket: &str, ledger: &str, method: &str, mut params: Value) -> Result<()> {
@@ -118,6 +141,91 @@ fn absolute(path: &str) -> Result<PathBuf> {
 fn run(args: &[&str]) -> Result<ExitCode> {
     match *args {
         ["--schema"] => print(&rpc::schema())?,
+        ["env-check", ref options @ ..] => {
+            let (json, path) = match options {
+                [] => (false, "."),
+                ["--json"] => (true, "."),
+                [path] if !path.starts_with("--") => (false, *path),
+                ["--json", path] | [path, "--json"] if !path.starts_with("--") => (true, *path),
+                _ => return Err(USAGE.into()),
+            };
+            let report = lifecycle::environment::inspect(Path::new(path));
+            if json {
+                print(&report)?;
+            } else {
+                println!("{} / macOS {}", report["chip"], report["macos"]);
+                for (check, ok) in report["checks"].as_object().unwrap() {
+                    println!("{} {check}", if *ok == true { "PASS" } else { "FAIL" });
+                }
+                for (resource, actual, floor) in [
+                    ("disk", "free_disk_bytes", "min_disk_bytes"),
+                    ("RAM", "available_ram_bytes", "min_ram_bytes"),
+                ] {
+                    println!(
+                        "{resource} available {} bytes, required {} bytes",
+                        report[actual], report[floor]
+                    );
+                }
+                if let Some(problem) = report["state_dir_error"].as_str() {
+                    eprintln!("ivm: state directory: {problem}");
+                }
+            }
+            if report["healthy"] != true {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        ["export-data", ledger, dest, ref options @ ..] => {
+            let mut inputs = Vec::new();
+            let mut complete = false;
+            let mut args = options.iter();
+            while let Some(option) = args.next() {
+                match *option {
+                    "--scrub-verify" => {}
+                    "--require-complete" if !complete => complete = true,
+                    "--redaction-input" => inputs.push(absolute(args.next().ok_or(USAGE)?)?),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            print(&lifecycle::export_with_options(
+                &absolute(ledger)?,
+                &absolute(dest)?,
+                &inputs,
+                complete,
+            )?)?;
+        }
+        ["purge-data", ledger, ref options @ ..] => {
+            let (state, allow_missing) = match options {
+                ["--confirm"] => (None, false),
+                ["--confirm", "--allow-missing-runtime"]
+                | ["--allow-missing-runtime", "--confirm"] => (None, true),
+                ["--confirm", "--state-dir", path] | ["--state-dir", path, "--confirm"] => {
+                    (Some(absolute(path)?), false)
+                }
+                _ => return Err(USAGE.into()),
+            };
+            print(&lifecycle::purge_data(
+                &absolute(ledger)?,
+                state.as_deref(),
+                allow_missing,
+            )?)?;
+        }
+        ["uninstall", prefix, ledger, ref options @ ..] => {
+            let (confirm, purge) = match options {
+                [] | ["--dry-run"] => (false, false),
+                ["--confirm"] => (true, false),
+                ["--purge-data"]
+                | ["--dry-run", "--purge-data"]
+                | ["--purge-data", "--dry-run"] => (false, true),
+                ["--confirm", "--purge-data"] | ["--purge-data", "--confirm"] => (true, true),
+                _ => return Err(USAGE.into()),
+            };
+            print(&lifecycle::remove(
+                Some(&absolute(prefix)?),
+                &absolute(ledger)?,
+                confirm,
+                purge,
+            )?)?;
+        }
         ["ledger-init", ledger] => {
             WagLedger::create(ledger)?;
         }
@@ -137,16 +245,62 @@ fn run(args: &[&str]) -> Result<ExitCode> {
         ["serve", socket, state_dir, ledger, config] => {
             return serve(args, socket, state_dir, ledger, None, Some(config));
         }
+        [
+            "serve-linux",
+            socket,
+            state_dir,
+            ledger,
+            kernel,
+            archive,
+            ref options @ ..,
+        ] if options.len() <= 1 => {
+            return serve(
+                args,
+                socket,
+                state_dir,
+                ledger,
+                Some((kernel, Some(archive))),
+                options.first().copied(),
+            );
+        }
         ["serve-vmm", socket, state_dir, ledger, kernel] => {
-            return serve(args, socket, state_dir, ledger, Some(kernel), None);
+            return serve(args, socket, state_dir, ledger, Some((kernel, None)), None);
         }
         ["serve-vmm", socket, state_dir, ledger, kernel, config] => {
-            return serve(args, socket, state_dir, ledger, Some(kernel), Some(config));
+            return serve(
+                args,
+                socket,
+                state_dir,
+                ledger,
+                Some((kernel, None)),
+                Some(config),
+            );
         }
         ["vmm-worker", kernel, heap, registry] => {
             ivm_lifecycle::worker::serve(kernel.as_ref(), heap.parse()?, registry.as_ref())?;
         }
         ["call", socket, method, params] => call(socket, method, serde_json::from_str(params)?)?,
+        [
+            "call",
+            socket,
+            method @ ("task.register" | "task.claim"),
+            params,
+            "--reuse-mode",
+            mode,
+        ] => {
+            let mut params: Value = serde_json::from_str(params)?;
+            let selected =
+                serde_json::from_value::<ivm_server::engine::model::ReuseMode>(json!(mode))?;
+            let fields = params.as_object_mut().ok_or("expected task parameters")?;
+            if fields
+                .insert("reuse_mode".into(), json!(selected))
+                .is_some()
+            {
+                return Err("reuse mode specified twice".into());
+            }
+            call(socket, method, params)?;
+        }
+        ["handoff", socket, packet] => call(socket, "task.handoff", serde_json::from_str(packet)?)?,
         ["operator", socket, ledger, method, params] => {
             call_as_operator(socket, ledger, method, serde_json::from_str(params)?)?;
         }
@@ -447,7 +601,9 @@ fn control_dir(layout: &Layout) -> Result<&Path> {
 /// Those of earlier runs are kept, as they may have work that nobody has saved.
 fn new_state_dir(state_dir: &str) -> Result<PathBuf> {
     const PREFIX: &str = "boot-";
-    fs::create_dir_all(state_dir)?;
+    if !Path::new(state_dir).try_exists()? {
+        return Ok(Path::new(state_dir).join("boot-0"));
+    }
     let mut next = 0;
     for entry in fs::read_dir(state_dir)? {
         let name = entry?.file_name();
@@ -468,49 +624,84 @@ fn serve(
     socket: &str,
     state_dir: &str,
     ledger_path: &str,
-    kernel: Option<&str>,
+    image: Option<(&str, Option<&str>)>,
     config: Option<&str>,
 ) -> Result<ExitCode> {
     let layout = Layout::beside(Path::new(ledger_path));
     let mut reverted: Option<UpgradeReport> = None;
     let lifeline = Lifeline::default();
     loop {
+        lifecycle::ensure_not_purging(&layout)?;
         resume_restore(&layout, Path::new(ledger_path))?;
         let ledger = WagLedger::open(ledger_path)?;
         let config: HostConfig = match config {
             Some(path) => serde_json::from_slice(&fs::read(path)?)?,
             None => HostConfig::default(),
         };
-        let state = new_state_dir(state_dir)?;
-        let backend: Box<dyn SandboxBackend> = match kernel {
-            Some(kernel) => {
+        // Remain a reader across hand-over until a successor owns the Spine.
+        // An offline purge takes the exclusive side of this lock.
+        let lifecycle_guard = fs::File::open(control_dir(&layout)?)?;
+        lifecycle_guard.try_lock_shared()?;
+        let linux = matches!(image, Some((_, Some(_))));
+        let state = if linux {
+            PathBuf::from(state_dir)
+        } else {
+            new_state_dir(state_dir)?
+        };
+        let startup = lifecycle::prepare(
+            &layout,
+            ledger.clone(),
+            Path::new(socket),
+            &state,
+            linux,
+            &config,
+        )?;
+        let backend: Box<dyn SandboxBackend> = match image {
+            Some((kernel, Some(archive))) => {
+                Box::new(ivm_server::LinuxVmmBackend::new_with_ram_limit(
+                    &state,
+                    ledger.clone(),
+                    &fs::read(kernel)?,
+                    &fs::read(archive)?,
+                    config.max_total_ram_bytes,
+                )?)
+            }
+            Some((kernel, None)) => {
                 let kernel = fs::read(kernel)?;
-                Box::new(VmmBackend::new(state, ledger.clone(), &kernel, Vec::new())?)
+                Box::new(VmmBackend::new(
+                    &state,
+                    ledger.clone(),
+                    &kernel,
+                    Vec::new(),
+                )?)
             }
             // Commands must not read the keys of the control plane.
             None => {
-                Box::new(DirBackend::new(state, ledger.clone())?.hiding(control_dir(&layout)?)?)
+                Box::new(DirBackend::new(&state, ledger.clone())?.hiding(control_dir(&layout)?)?)
             }
         };
-        let jobs = match (&config.fleet, kernel) {
-            (Some(settings), Some(kernel)) => {
+        let jobs = match (&config.fleet, image) {
+            (Some(settings), Some((kernel, None))) => {
                 let worker = vec![std::env::current_exe()?, "vmm-worker".into()];
                 let root = format!("{ledger_path}.fleet");
                 let settings = settings.clone();
                 let config = settings.config(root, ledger.clone(), fs::read(kernel)?, worker);
                 Some(Jobs::new(config))
             }
-            (Some(_), None) => return Err("only serve-vmm can run a fleet".into()),
+            (Some(_), _) => return Err("only serve-vmm can run a fleet".into()),
             (None, _) => None,
         };
-        let mut service = Service::open(backend, ledger, layout.clone(), config.connect()?)?;
+        let mut service = startup.start(backend, &config)?;
         if let Some(jobs) = jobs {
             service.attach_jobs(jobs)?;
         }
         if let Some(report) = reverted.take() {
             service.engine().record_upgrade(&report)?;
         }
+        let engine = service.engine().clone();
         let server = Server::bind(socket, service)?;
+        lifecycle::bound(&engine, Path::new(socket))?;
+        drop(engine);
         if std::env::var_os(upgrade::SUCCESSOR).is_some() {
             let (stopper, lifeline) = (server.stopper(), lifeline.clone());
             // Whoever has started this keeps the other end open, and may be all

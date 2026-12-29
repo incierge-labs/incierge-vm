@@ -3003,9 +3003,16 @@ impl SandboxBackend for Clumsy {
         self.take_step();
         self.inner.create(spec)
     }
+    fn workspace_root(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        self.inner.workspace_root(vm)
+    }
+
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {
         self.check()?;
         self.inner.snapshot(vm)
+    }
+    fn release_snapshot(&self, id: &SnapshotId) -> Result<(), BackendError> {
+        self.inner.release_snapshot(id)
     }
     fn fork(&self, req: &ForkRequest) -> Result<(), BackendError> {
         self.inner.fork(req)

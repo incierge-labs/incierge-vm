@@ -343,6 +343,38 @@ fn validation_enforces_the_limits_of_the_framework() {
 }
 
 #[test]
+fn writable_attachments_use_host_caching_and_full_synchronization() {
+    let fixture = Fixture::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let check = fixture.dir.path().canonicalize().unwrap().join("check");
+    let run = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+    };
+    run(Command::new("/usr/bin/xcrun")
+        .current_dir(root.join("swift/vz-bridge"))
+        .args([
+            "swiftc",
+            "-swift-version",
+            "6",
+            "-warnings-as-errors",
+            "-I",
+            "include",
+            "Sources/Configuration.swift",
+            "Tests/main.swift",
+            "-o",
+        ])
+        .arg(&check));
+    run(Command::new("/usr/bin/codesign")
+        .args(["--sign", "-", "--force", "--entitlements"])
+        .arg(root.join("entitlements.plist"))
+        .arg(&check));
+    run(Command::new(&check)
+        .arg(fixture.dir.path().join("disk"))
+        .arg(fixture.file("kernel", &idle_guest())));
+}
+
+#[test]
 fn boot_files_and_disks_must_be_usable() {
     let fixture = Fixture::new();
     let valid = fixture.config(&idle_guest());

@@ -508,6 +508,15 @@ mod tests {
     }
 
     #[test]
+    fn equal_tick_samples_charge_nothing_and_keep_the_fraction() {
+        let mut machine = Machine::new(BranchIdentity::root(VmId::mint()));
+        for (ticks, ns) in [(0, 0), (1, 41), (0, 41), (2, 125)] {
+            machine.charge_cpu(ticks, |count| count * 125 / 3);
+            assert_eq!(machine.usage.cpu_time, Duration::from_nanos(ns));
+        }
+    }
+
+    #[test]
     fn fractional_nanoseconds_are_charged_across_rewind() {
         let mut machine = Machine::new(BranchIdentity::root(VmId::mint()));
         machine.quota.cpu_time = Some(Duration::from_nanos(125));

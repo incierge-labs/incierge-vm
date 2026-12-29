@@ -34,7 +34,7 @@ use std::sync::{Mutex, PoisonError};
 use ivm_proto::{Sha256Digest, TapEventKind};
 use rustix::fs::{
     Access as Permission, AtFlags, FileType, Mode, OFlags, accessat, fstat, mkdirat, open, openat,
-    unlinkat,
+    renameat, unlinkat,
 };
 use rustix::io::Errno;
 use serde_json::json;
@@ -206,25 +206,45 @@ impl Workspace {
         Ok(self.open_file(path, OFlags::RDONLY)?)
     }
 
-    /// Find out whether the guest could write to `path`, and change nothing: there is
-    /// a regular file that can be written to, or nothing but a directory where one can be created.
+    /// Check the target and its parent without creating the staging file.
     pub fn check_replaceable(&self, path: &str) -> io::Result<()> {
-        // If the directory is missing, that is an error, unlike below.
-        let (parent, _) = self.parent(path)?;
-        match self.open_file(path, OFlags::WRONLY) {
-            Err(Failure::Os(e)) if e.kind() == io::ErrorKind::NotFound => {
-                let parent = parent.as_ref().unwrap_or(&self.root);
-                let create = Permission::WRITE_OK | Permission::EXEC_OK;
-                Ok(accessat(parent, ".", create, AtFlags::EACCESS)?)
-            }
-            result => Ok(result.map(drop)?),
+        let (parent, name) = self.parent(path)?;
+        Self::replace_mode(parent.as_ref().unwrap_or(&self.root), name)?;
+        Ok(())
+    }
+
+    fn replace_mode(parent: &OwnedFd, name: &str) -> Result<Option<Mode>, Failure> {
+        let create = Permission::WRITE_OK | Permission::EXEC_OK;
+        accessat(parent, ".", create, AtFlags::EACCESS)?;
+        match Self::open_file_at(parent, name, OFlags::WRONLY) {
+            Ok(file) => Ok(Some(Mode::from_raw_mode(fstat(file)?.st_mode & 0o777))),
+            Err(Failure::Os(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(other) => Err(other),
         }
     }
 
-    /// Create a regular file or replace its contents. Its directory must exist.
+    /// Atomically publish a host replacement. A short write or failed sync leaves
+    /// the previous entry intact. Guest WRITE retains its in-place alias semantics.
     pub fn replace(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.write(path, data)?;
-        Ok(())
+        let (parent, name) = self.parent(path)?;
+        let parent = parent.as_ref().unwrap_or(&self.root);
+        let mode = Self::replace_mode(parent, name)?;
+        let staged = format!(".ivm-{}", ivm_proto::try_random_hex()?);
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let initial = mode.unwrap_or_else(|| Mode::from_raw_mode(0o644));
+        let mut file = File::from(openat(parent, staged.as_str(), flags, initial)?);
+        let mut publish = || -> io::Result<()> {
+            file.write_all(data)?;
+            if let Some(mode) = mode {
+                rustix::fs::fchmod(&file, mode)?;
+            }
+            file.sync_all()?;
+            Ok(renameat(parent, staged.as_str(), parent, name)?)
+        };
+        publish().inspect_err(|_| {
+            let _ = unlinkat(parent, staged.as_str(), AtFlags::empty());
+        })
     }
 
     /// Like [`Self::replace`], and create the directories that are missing.
@@ -459,6 +479,10 @@ impl Workspace {
     fn open_file(&self, path: &str, flags: OFlags) -> Result<File, Failure> {
         let (parent, name) = self.parent(path)?;
         let parent = parent.as_ref().unwrap_or(&self.root);
+        Self::open_file_at(parent, name, flags)
+    }
+
+    fn open_file_at(parent: &OwnedFd, name: &str, flags: OFlags) -> Result<File, Failure> {
         // Opening a FIFO would block.
         let flags = flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let file = openat(parent, name, flags, Mode::from_raw_mode(0o644))?;
@@ -934,6 +958,19 @@ mod tests {
         s.tap.observe(TapEventKind::Lifecycle, json!(2));
         assert_eq!(s.write("d/f", "x"), LOG_FULL);
         assert_eq!(fs::read(s.dir.path().join("ws/d/f")).unwrap(), b"content");
+    }
+
+    #[test]
+    fn host_replacement_publishes_a_complete_new_file() {
+        let s = setup();
+        let old = s.workspace.file("d/f").unwrap();
+        rustix::fs::fchmod(&old, Mode::from_raw_mode(0o750)).unwrap();
+        s.workspace.replace("d/f", b"replacement").unwrap();
+        let new = s.workspace.file("d/f").unwrap();
+        assert_eq!(new.metadata().unwrap().mode() & 0o777, 0o750);
+        assert_eq!(io::read_to_string(old).unwrap(), "content");
+        assert_eq!(io::read_to_string(new).unwrap(), "replacement");
+        assert_eq!(fs::read_dir(s.dir.path().join("ws/d")).unwrap().count(), 1);
     }
 
     #[test]

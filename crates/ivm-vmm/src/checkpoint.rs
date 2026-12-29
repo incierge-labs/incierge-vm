@@ -40,6 +40,7 @@ use crate::vm::{Layout, Ram, RegionDescriptor};
 /// Everything a vCPU knows that the guest can observe.
 #[derive(Clone)]
 struct CpuState {
+    features: crate::CpuFeatures,
     regs: [u64; Reg::COUNT],
     /// In the order of [`SysReg::ALL`].
     sys_regs: [u64; SysReg::ALL.len()],
@@ -55,6 +56,7 @@ struct CpuState {
 impl CpuState {
     fn cleared() -> Self {
         Self {
+            features: crate::CpuFeatures::default(),
             regs: [0; _],
             sys_regs: [0; _],
             simd_regs: [0; _],
@@ -69,6 +71,7 @@ impl CpuState {
             return Err(Error::SmeActive);
         }
         let mut state = Self {
+            features: *vcpu.features(),
             sme_regs: vcpu.backend().sme_regs()?,
             counter: vcpu.counter()?,
             vtimer_masked: vcpu.backend().timer_masked()?,
@@ -86,6 +89,22 @@ impl CpuState {
         Ok(state)
     }
 
+    /// ID fields have different encodings (including inverted and signed
+    /// fields). Require an identical guest ABI instead of comparing integers.
+    fn compatible(&self, host: &crate::CpuFeatures) -> Result<()> {
+        if self.features != *host {
+            return Err(Error::InvalidCheckpoint(
+                "incompatible CPU feature baseline".into(),
+            ));
+        }
+        if self.sme_regs != [0; _] && !host.sme_state {
+            return Err(Error::InvalidCheckpoint(
+                "incompatible CPU: SME register state unavailable".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn restore<B: HypervisorBackend>(&self, vcpu: &mut Vcpu<'_, B>) -> Result<()> {
         for (reg, &value) in Reg::all().zip(&self.regs) {
             vcpu.set_reg(reg, value)?;
@@ -97,10 +116,9 @@ impl CpuState {
             vcpu.set_simd_reg(n, value)?;
         }
         vcpu.backend_mut().set_sme_regs(self.sme_regs)?;
-        let offset = B::Vcpu::host_ticks().wrapping_sub(self.counter);
-        let hv = vcpu.backend_mut();
-        hv.set_timer_masked(self.vtimer_masked)?;
-        hv.set_counter_offset(offset)
+        vcpu.backend_mut().set_timer_masked(self.vtimer_masked)?;
+        vcpu.pending_counter = Some(self.counter);
+        Ok(())
     }
 
     fn sys_reg(&self, reg: SysReg) -> u64 {
@@ -114,6 +132,7 @@ impl CpuState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineDescriptor {
+    features: crate::CpuFeatures,
     regs: Vec<u64>,
     /// Each with its `hv_sys_reg_t`. Those of SME come last, if they are not 0.
     sys_regs: Vec<(u16, u64)>,
@@ -197,6 +216,7 @@ impl MachineDescriptor {
                 if known.eq(all.iter().map(|(reg, _)| *reg)) =>
             {
                 Ok(CpuState {
+                    features: self.features,
                     regs,
                     sys_regs,
                     simd_regs,
@@ -237,6 +257,7 @@ impl VmCheckpoint {
         let sme = SME_REGS.into_iter().zip(cpu.sme_regs).filter(|_| uses_sme);
         let simd = |value: &u128| [*value as u64, (*value >> 64) as u64];
         MachineDescriptor {
+            features: cpu.features,
             regs: cpu.regs.to_vec(),
             sys_regs: all.chain(sme).collect(),
             simd_regs: cpu.simd_regs.iter().map(simd).collect(),
@@ -298,6 +319,11 @@ impl VmCheckpoint {
             moment: self.moment.clone(),
             machine: self.machine.freeze(),
         })
+    }
+
+    /// RAM currently present or paged out, including pages shared with a VM.
+    pub fn resident_bytes(&self) -> Result<usize> {
+        Ok(self.ram.resident_pages()? * PAGE_SIZE)
     }
 
     /// Copy all RAM, so that this shares no layers with other generations of the
@@ -742,6 +768,7 @@ impl<B: HypervisorBackend> Vcpu<'_, B> {
     /// nothing is known is exchanged as a whole.
     pub fn vm_rewind(&mut self, checkpoint: &VmCheckpoint) -> Result<()> {
         self.vm().check_sound()?;
+        checkpoint.cpu.compatible(self.features())?;
         let pages = self.vm().estimate_resident()?;
         if let Some(changed) = self.vm().changed_since(&checkpoint.moment) {
             let current = CpuState::capture(self)?;
@@ -788,6 +815,7 @@ impl<B: HypervisorBackend> Vcpu<'_, B> {
     /// Should it be impossible to undo a part of this, no guest runs on the VM any more.
     fn exchange(&mut self, parked: &mut ChildVm) -> Result<()> {
         self.vm().check_sound()?;
+        parked.cpu.compatible(self.features())?;
         // Devices may have transferred something without an exit that `run` has served. From
         // here on, it would be the other machine that has to pay for it.
         self.charge_transfers();
@@ -841,6 +869,7 @@ pub(crate) mod tests {
     /// The same with `len` bytes of RAM at `base`.
     pub(crate) fn checkpoint_at(base: u64, len: usize) -> VmCheckpoint {
         let machine = MachineDescriptor {
+            features: crate::CpuFeatures::default(),
             regs: vec![0; Reg::COUNT],
             sys_regs: SysReg::ALL.iter().map(|&reg| (reg as u16, 0)).collect(),
             simd_regs: vec![[0; 2]; 32],
@@ -1187,6 +1216,18 @@ pub(crate) mod tests {
         };
         assert_eq!(state(7), state(7));
         assert_ne!(state(7), state(8));
+    }
+
+    #[test]
+    fn saved_sme_values_require_hardware_state_support() {
+        let mut cpu = CpuState::cleared();
+        cpu.compatible(&cpu.features).unwrap();
+        cpu.sme_regs[0] = 1;
+        assert!(
+            matches!(cpu.compatible(&cpu.features), Err(Error::InvalidCheckpoint(reason)) if reason.contains("SME"))
+        );
+        cpu.features.sme_state = true;
+        cpu.compatible(&cpu.features).unwrap();
     }
 
     #[test]

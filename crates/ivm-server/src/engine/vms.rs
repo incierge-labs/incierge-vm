@@ -16,8 +16,10 @@ use ivm_proto::{
 
 use super::intents::DERIVED_PREFIX;
 use super::model::*;
+use super::reuse::withheld;
 use super::tasks::{Ending, GRANT_PREFIX, check_controls, check_deadline};
 use super::{Caller, Change, Engine, Refusable, effects, internal, invalid, require_operator};
+use crate::cas::{Batch, FlightRecord};
 use crate::spine::Unmeasurable;
 use crate::state::{self, Assignment, StartCheck, Watcher, since_epoch, within_deadline};
 
@@ -133,8 +135,18 @@ impl Change<'_, '_> {
         Ok((execution, task))
     }
 
+    pub(super) fn check_acting_for(
+        &self,
+        caller: &Caller,
+        id: &ExecutionId,
+    ) -> Refusable<(Execution, Task)> {
+        let (execution, task) = self.check_acting(id)?;
+        self.check_clean_scope(caller, &task, &execution)?;
+        Ok((execution, task))
+    }
+
     /// Put a VM on the execution that the backend says it is on.
-    fn start_execution(
+    pub(super) fn start_execution(
         &mut self,
         task: &mut Task,
         row: &mut VmRow,
@@ -178,7 +190,7 @@ impl Engine {
     }
 
     /// Do something with a VM while nothing else puts it on another execution.
-    fn with_vm<T>(&self, vm: &VmId, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(super) fn with_vm<T>(&self, vm: &VmId, f: impl FnOnce() -> T) -> T {
         let all = || self.vm_locks.lock().unwrap_or_else(PoisonError::into_inner);
         let lock = Arc::clone(all().entry(vm.clone()).or_default());
         let result = {
@@ -199,17 +211,18 @@ impl Engine {
     /// the VM that it was taken of. What counts is whom the VM belongs to, not
     /// who asks: that agent reads it afterwards. If it is of somebody else, it
     /// is reported as missing, as the name can tell what it contains.
-    fn check_snapshot(&self, row: &VmRow, snapshot: &SnapshotId) -> Result<()> {
+    pub(super) fn check_snapshot(&self, row: &VmRow, snapshot: &SnapshotId) -> Result<SnapshotRow> {
         let wanted = SnapshotRow {
+            execution: None,
+            log_head: None,
             snapshot: snapshot.clone(),
             task: row.task.clone(),
             agent: row.agent.clone(),
         };
         let found: Option<SnapshotRow> = self.spine.get(stream::SNAPSHOT, &wanted.key())?;
-        if found.as_ref() == Some(&wanted) {
-            return Ok(());
-        }
-        Err(BackendError::SnapshotNotFound(snapshot.clone()).into())
+        found
+            .filter(|stored| stored.key() == wanted.key())
+            .ok_or_else(|| BackendError::SnapshotNotFound(snapshot.clone()).into())
     }
 
     /// A grant and those that it was taken out of, up to the root. This never
@@ -561,8 +574,9 @@ impl Engine {
 
     fn admit_vm(&self, pending: &Pending, admitted: &mut bool) -> Result<NewVm> {
         // A VM without a base could be neither compared nor put back.
-        let snapshot = self.backend.snapshot(&pending.vm)?;
         let branch = self.backend.identity(&pending.vm)?;
+        let tree = self.prepare_tree(&pending.vm)?;
+        let snapshot = self.backend.snapshot(&pending.vm)?;
         let identity = self.change_with_recovery(
             |c| {
                 c.check_running()?;
@@ -603,6 +617,7 @@ impl Engine {
                 };
                 let execution = Execution {
                     identity: identity.clone(),
+                    tap_start: Some(0),
                     parent: pending.parent.clone(),
                     grant_jti: pending.grant_jti.clone(),
                     state: ExecutionState::Active,
@@ -623,8 +638,24 @@ impl Engine {
                     canceled: Default::default(),
                     rolling_back: false,
                 };
+                let event = if execution.parent.is_some() {
+                    "vm.fork"
+                } else {
+                    "vm.create"
+                };
+                let record = FlightRecord::new(&task, event, "live").branch(&execution);
+                let record = self.stage_tree(c, record, tree)?;
+                let mode = if pending.parent.is_some() {
+                    ReuseMode::Fork
+                } else {
+                    task.reuse_mode.unwrap_or_default()
+                };
+                self.record_reuse(c, &task, &execution, mode, &record)?;
+                record.append(c)?;
                 c.start_execution(&mut task, &mut row, execution)?;
                 let owned = SnapshotRow {
+                    execution: row.execution.clone(),
+                    log_head: Some(pending.before),
                     snapshot: snapshot.clone(),
                     task: task.id.clone(),
                     agent: pending.agent.clone(),
@@ -634,8 +665,14 @@ impl Engine {
                 Ok(identity)
             },
             |_| *admitted = true,
-        )?;
-        Ok(NewVm { snapshot, identity })
+        );
+        if identity.is_err() && !*admitted {
+            self.backend.release_snapshot(&snapshot)?;
+        }
+        Ok(NewVm {
+            snapshot,
+            identity: identity?,
+        })
     }
 
     /// Create a VM for a task. Without one, it is for the task that the grant belongs to. If
@@ -692,9 +729,16 @@ impl Engine {
                     let refusal = ActionableRefusal::new(RefusalCode::WrongState, why);
                     return Err(refusal.at(task.epoch));
                 }
+                if task.reuse_mode == Some(ReuseMode::Resume) {
+                    return Err(invalid(
+                        "resume requires a checked checkpoint, not a new machine",
+                    ));
+                }
                 return Ok((task, None));
             }
             let mut task = Task {
+                reuse_mode: None,
+                handoff: None,
                 id: TaskId::mint(),
                 owner: caller.agent.clone(),
                 agent: Some(caller.agent.clone()),
@@ -719,6 +763,7 @@ impl Engine {
                 created_unix: c.now,
                 updated_unix: c.now,
             };
+            self.prompt(c, &mut task, "task.register")?;
             c.put_task(&mut task)?;
             Ok((task, None))
         })?;
@@ -733,24 +778,65 @@ impl Engine {
     /// Copy a VM. The copy belongs to the same task and, whoever makes it, to the
     /// same agent.
     pub fn fork_vm(&self, caller: &Caller, request: &ForkRequest) -> Result<NewVm> {
-        self.with_vm(&request.parent, || self.fork_locked(caller, request))
+        self.fork_at(caller, request, None)
     }
 
-    fn fork_locked(&self, caller: &Caller, request: &ForkRequest) -> Result<NewVm> {
+    pub fn fork_at(
+        &self,
+        caller: &Caller,
+        request: &ForkRequest,
+        snapshot: Option<&SnapshotId>,
+    ) -> Result<NewVm> {
+        self.with_vm(&request.parent, || {
+            self.fork_locked(caller, request, snapshot)
+        })
+    }
+
+    fn fork_locked(
+        &self,
+        caller: &Caller,
+        request: &ForkRequest,
+        snapshot: Option<&SnapshotId>,
+    ) -> Result<NewVm> {
         self.live_vm(caller, &request.parent)?;
         // It may have been put back without that being recorded.
         self.follow_vm(&request.parent, PUT_BACK)?;
         let row = self.live_vm(caller, &request.parent)?;
+        self.clean_view(caller, &row)?;
+        // Validate provenance before reserving the child VM.
+        let saved_head = snapshot
+            .map(|snapshot| -> Result<Sha256Digest> {
+                self.check_snapshot(&row, snapshot)?
+                    .log_head
+                    .ok_or_else(|| {
+                        ActionableRefusal::unmeasurable("snapshot has no execution log head").into()
+                    })
+            })
+            .transpose()?;
         let Some(parent) = row.execution else {
             return Err(BackendError::VmNotFound(request.parent.clone()).into());
         };
         let (child, jti) = (&request.child, &request.grant_jti);
         let pending = self.begin_vm(caller, &row.agent, child, jti, |c, _| {
-            let (execution, task) = c.check_acting(&parent)?;
+            let (execution, task) = c.check_acting_for(caller, &parent)?;
+            if task.clean_room() {
+                return Err(invalid("clean-room execution cannot import a checkpoint"));
+            }
             Ok((task, Some(execution)))
         })?;
-        let pending = pending.ok_or_else(|| BackendError::VmExists(request.child.clone()))?;
-        let made = pending.make(|| self.backend.fork(request));
+        let mut pending = pending.ok_or_else(|| BackendError::VmExists(request.child.clone()))?;
+        if let Some(head) = saved_head {
+            pending.before = head;
+            // A historical snapshot never inherits staged actions of the live parent.
+            pending.inherited.clear();
+        }
+        let made = pending.make(|| {
+            self.backend.fork(request)?;
+            if let Some(snapshot) = snapshot {
+                self.backend.rollback(&request.child, snapshot)?;
+            }
+            Ok(())
+        });
         self.finish_vm(pending, made)
     }
 
@@ -770,7 +856,7 @@ impl Engine {
             .map_err(BackendError::from)?;
         let deadline = self.change(|c| {
             c.check_running()?;
-            let (_, task) = c.check_acting(&execution)?;
+            let (_, task) = c.check_acting_for(caller, &execution)?;
             check_deadline(&task, c.now)?;
             self.check_grant_of(c, caller, &task, &lineage)?;
             Ok(task.constraints.deadline_unix)
@@ -791,16 +877,7 @@ impl Engine {
             })
         });
         // Before the VM gets another execution, which starts from there.
-        let of_tools = watcher.tool_charges();
-        let recorded = match (&result, watcher.charged()) {
-            (Ok(receipt), _) => self.record_evidence(&execution, receipt, of_tools),
-            (Err(_), None) if of_tools == 0 => Ok(()),
-            // It has failed, but was paid for.
-            (Err(_), charged) => {
-                let cost = charged.unwrap_or(0).saturating_add(of_tools);
-                self.record_cost(&execution, cost)
-            }
-        };
+        let recorded = self.record_command(&request.vm, &execution, result.as_ref(), &watcher);
         // Only then can the machine be another than before.
         if !matches!(&result, Ok(receipt) if receipt.exit_code.is_some()) {
             self.follow_vm(&request.vm, PUT_BACK)?;
@@ -814,6 +891,103 @@ impl Engine {
             return Err(refusal.into());
         }
         Ok(result?)
+    }
+
+    /// The charge, receipt and flight are one decision. Evidence storage can
+    /// fail after execution. Keep the charge and an explicit gap in that case.
+    fn record_command(
+        &self,
+        vm: &VmId,
+        id: &ExecutionId,
+        result: std::result::Result<&ExecReceipt, &BackendError>,
+        watcher: &Watcher,
+    ) -> Refusable<()> {
+        let mut output = Batch::default();
+        let mut cost = watcher.tool_charges();
+        let state = match result {
+            Ok(r) => {
+                cost = cost.saturating_add(r.cost_micro_usd);
+                self.cas.capture(&mut output, "stdout", &r.stdout);
+                self.cas.capture(&mut output, "stderr", &r.stderr);
+                self.cas.capture(
+                    &mut output,
+                    "exit_code",
+                    serde_json::json!(r.exit_code).to_string().as_bytes(),
+                );
+                if r.timed_out {
+                    "timed_out"
+                } else if r.exit_code == Some(0) {
+                    "uncommitted_normal_exit"
+                } else if r.exit_code.is_none() {
+                    "interrupted"
+                } else {
+                    "failed"
+                }
+            }
+            Err(e) => {
+                cost = cost.saturating_add(watcher.charged().unwrap_or(0));
+                self.cas
+                    .capture(&mut output, "error", e.to_string().as_bytes());
+                "failed"
+            }
+        };
+        let tree = self.prepare_tree(vm).map(|mut tree| {
+            tree.batch.refs.extend(output.refs.clone());
+            tree.batch.bodies.extend(output.bodies.clone());
+            tree
+        });
+        self.change(|c| {
+            let anchored = if result.is_ok() || cost != 0 || watcher.charged().is_some() {
+                self.note_ledger(c)
+            } else {
+                Ok(())
+            };
+            if let Ok(r) = result {
+                c.tx.put(
+                    stream::EVIDENCE,
+                    id.as_str(),
+                    &Evidence {
+                        vm: vm.clone(),
+                        exit_code: r.exit_code,
+                        timed_out: r.timed_out,
+                        stdout_sha256: Sha256Digest::of(&r.stdout),
+                        stderr_sha256: Sha256Digest::of(&r.stderr),
+                        cost_micro_usd: r.cost_micro_usd,
+                        tap_head: r.tap_head,
+                    },
+                )?;
+            }
+            c.add_cost(id, cost)?;
+            let execution = c.execution(id)?;
+            let task = c.task(&execution.identity.task)?;
+            let mut record = FlightRecord::new(&task, "vm.exec", state).branch(&execution);
+            record.exit_code = result.ok().and_then(|r| r.exit_code);
+            if let Some(reason) = watcher.output_gap.get() {
+                record.state = "unmeasurable".into();
+                record.reason = Some(reason.clone());
+            }
+            match tree.and_then(|tree| self.stage_tree(c, record.clone(), tree)) {
+                Ok(complete) => complete.append(c)?,
+                Err(e) => {
+                    record.state = "unmeasurable".into();
+                    let mut reason = e.to_string();
+                    // Preserve both streams even if the extra numeric blob
+                    // will not fit. The signed row always carries the exit code.
+                    let mut published = self.cas.publish(c.tx, &output);
+                    if published.is_err() && output.refs.contains_key("exit_code") {
+                        output.remove("exit_code");
+                        published = self.cas.publish(c.tx, &output);
+                    }
+                    match published {
+                        Ok(()) => record.blobs = output.refs,
+                        Err(e) => reason.push_str(&format!(". Command output: {e}")),
+                    }
+                    record.reason = Some(self.cas.text(&reason));
+                    record.append(c)?;
+                }
+            }
+            Ok(anchored)
+        })?
     }
 
     /// Has the execution of `vm` fenced before the backend puts its machine back by itself, as
@@ -851,7 +1025,7 @@ impl Engine {
                     c.check_running()?;
                     // Or it would permit once more what was paid with it already.
                     engine.check_anchor(c)?;
-                    let (_, task) = c.check_acting(&execution)?;
+                    let (_, task) = c.check_acting_for(&caller, &execution)?;
                     engine.check_grant_of(c, &caller, &task, &lineage)
                 }),
                 None => Err(internal("the control plane is gone")),
@@ -862,41 +1036,6 @@ impl Engine {
                 error
             })
         })
-    }
-
-    /// `of_tools` is what the guest was charged for calls, which the receipt does not have.
-    fn record_evidence(
-        &self,
-        execution: &ExecutionId,
-        receipt: &ExecReceipt,
-        of_tools: u64,
-    ) -> Refusable<()> {
-        let evidence = Evidence {
-            vm: receipt.vm.clone(),
-            exit_code: receipt.exit_code,
-            timed_out: receipt.timed_out,
-            stdout_sha256: Sha256Digest::of(&receipt.stdout),
-            stderr_sha256: Sha256Digest::of(&receipt.stderr),
-            cost_micro_usd: receipt.cost_micro_usd,
-            tap_head: receipt.tap_head,
-        };
-        self.change(|c| {
-            // What the command has done is recorded even if something is wrong with the ledger.
-            let anchored = self.note_ledger(c);
-            c.tx.put(stream::EVIDENCE, execution.as_str(), &evidence)?;
-            c.add_cost(execution, receipt.cost_micro_usd.saturating_add(of_tools))?;
-            Ok(anchored)
-        })?
-    }
-
-    /// Of a command that was charged and has no receipt.
-    fn record_cost(&self, execution: &ExecutionId, micro_usd: u64) -> Refusable<()> {
-        self.change(|c| {
-            // As in `record_evidence`.
-            let anchored = self.note_ledger(c);
-            c.add_cost(execution, micro_usd)?;
-            Ok(anchored)
-        })?
     }
 
     /// Before the machine of a VM is put back: nothing of what its execution has asked for or
@@ -924,6 +1063,13 @@ impl Engine {
         let Ok(branch) = self.backend.identity(vm) else {
             return Ok(());
         };
+        // Stage the restored files outside the writer. Never associate a new
+        // execution with the workspace that was just discarded.
+        let previous = self.spine.get::<VmRow>(stream::VM, vm.as_str())?;
+        let changed =
+            previous.as_ref().and_then(|r| r.execution.as_ref()) != Some(branch.execution());
+        let tree = changed.then(|| self.prepare_tree(vm));
+        let tap_start = changed.then(|| self.tap_cursor(vm).ok()).flatten();
         self.change(|c| {
             let Some(mut row) = c.tx.get::<VmRow>(stream::VM, vm.as_str())? else {
                 return Ok(());
@@ -960,6 +1106,7 @@ impl Engine {
                     branch,
                     ..before.identity
                 },
+                tap_start,
                 parent: Some(old),
                 grant_jti: before.grant_jti,
                 state: ExecutionState::Active,
@@ -976,6 +1123,23 @@ impl Engine {
                 canceled: Default::default(),
                 rolling_back: false,
             };
+            let record = FlightRecord::new(&task, "vm.rollback", "uncommitted_normal_exit")
+                .branch(&execution);
+            let tree = tree.ok_or_else(|| {
+                ActionableRefusal::unmeasurable("rollback changed during capture")
+            })?;
+            let record = match tree.and_then(|tree| self.stage_tree(c, record.clone(), tree)) {
+                Ok(captured) => captured,
+                Err(e) if e.refusal_code == RefusalCode::ResourceExhausted => {
+                    let mut gap = record;
+                    gap.state = "unmeasurable".into();
+                    gap.reason = Some(self.cas.text(&e.to_string()));
+                    gap
+                }
+                Err(e) => return Err(e),
+            };
+            self.record_reuse(c, &task, &execution, ReuseMode::Resume, &record)?;
+            record.append(c)?;
             c.start_execution(&mut task, &mut row, execution)?;
             c.refresh(&mut task, reason)
         })
@@ -985,8 +1149,10 @@ impl Engine {
     pub fn rollback(&self, caller: &Caller, vm: &VmId, to: &SnapshotId) -> Result<()> {
         // Before waiting for a command that may be running.
         let row = self.live_vm(caller, vm)?;
-        self.check_snapshot(&row, to)?;
+        self.check_rollback(caller, &row, to)?;
         self.with_vm(vm, || {
+            // Ownership may have changed while waiting for the machine.
+            self.check_rollback(caller, &self.live_vm(caller, vm)?, to)?;
             // An earlier one may not have been recorded.
             self.follow_vm(vm, ROLLED_BACK)?;
             self.fence_vm(vm)?;
@@ -998,32 +1164,187 @@ impl Engine {
         })
     }
 
+    fn check_rollback(&self, caller: &Caller, row: &VmRow, to: &SnapshotId) -> Result<()> {
+        self.clean_view(caller, row)?;
+        if self.task(&row.task)?.clean_room() {
+            return Err(withheld().into());
+        }
+        self.check_snapshot(row, to)?;
+        Ok(())
+    }
+
+    pub fn snapshot(&self, caller: &Caller, vm: &VmId) -> Result<SnapshotId> {
+        self.with_vm(vm, || {
+            let row = self.live_vm(caller, vm)?;
+            let id = row
+                .execution
+                .ok_or_else(|| BackendError::VmNotFound(vm.clone()))?;
+            self.change(|c| {
+                c.check_running()?;
+                c.check_acting_for(caller, &id)?;
+                Ok(())
+            })?;
+            let tree = self.prepare_tree(vm)?;
+            let snapshot = match self.backend.snapshot(vm) {
+                Ok(id) => id,
+                Err(e) => {
+                    self.change(|c| {
+                        let mut record =
+                            FlightRecord::new(&c.task(&row.task)?, "vm.snapshot", "failed")
+                                .branch(&c.execution(&id)?);
+                        record.reason = Some(self.cas.text(&e.to_string()));
+                        record.append(c)
+                    })?;
+                    return Err(e.into());
+                }
+            };
+            let mut durable = false;
+            let committed = self.change_with_recovery(
+                |c| {
+                    c.check_running()?;
+                    let (execution, task) = c.check_acting_for(caller, &id)?;
+                    let record =
+                        FlightRecord::new(&task, "vm.snapshot", "captured").branch(&execution);
+                    self.stage_tree(c, record, tree)?.append(c)?;
+                    let owned = SnapshotRow {
+                        execution: Some(id.clone()),
+                        log_head: Some(c.log_head(&id)?),
+                        snapshot: snapshot.clone(),
+                        task: row.task,
+                        agent: row.agent,
+                    };
+                    Ok(c.tx.put(stream::SNAPSHOT, &owned.key(), &owned)?)
+                },
+                |()| durable = true,
+            );
+            // A failed hot index write can follow a durable Cold commit.
+            if committed.is_err() && !durable {
+                self.backend.release_snapshot(&snapshot)?;
+            }
+            committed?;
+            Ok(snapshot)
+        })
+    }
+
     pub fn destroy(&self, caller: &Caller, vm: &VmId) -> Result<()> {
         self.live_vm(caller, vm)?;
         // Not between a rollback and its record, which drops what the VM has submitted before.
         self.with_vm(vm, || {
-            self.live_vm(caller, vm)?;
+            let row = self.live_vm(caller, vm)?;
+            let tree = self.prepare_tree(vm);
+            let mut durable = false;
+            let recorded = self.change_with_recovery(
+                |c| {
+                    let task = c.task(&row.task)?;
+                    let mut record = FlightRecord::new(&task, "before_destroy", "captured");
+                    if let Some(id) = &row.execution {
+                        record = record.branch(&c.execution(id)?);
+                    }
+                    match tree.and_then(|t| self.stage_tree(c, record.clone(), t)) {
+                        Ok(captured) => captured.append(c),
+                        Err(e) => {
+                            record.state = "unmeasurable".into();
+                            record.reason = Some(self.cas.text(&e.to_string()));
+                            record.append(c)
+                        }
+                    }
+                },
+                |()| durable = true,
+            );
+            if !durable {
+                recorded?;
+            }
             match self.backend.destroy(vm) {
                 // It is on record, so it was destroyed before without that being recorded.
                 Ok(()) | Err(BackendError::VmNotFound(_)) => {}
                 Err(e) => return Err(e.into()),
             }
-            Ok(self.change(|c| c.vm_is_gone(vm, "the VM was destroyed"))?)
+            Ok(self.change(|c| {
+                self.end_record(c, &row, "vm.destroy")?;
+                c.vm_is_gone(vm, "the VM was destroyed")
+            })?)
+        })
+    }
+
+    /// Capture under the VM lock, outside the Spine writer. The tap is
+    /// append-only and sequence numbers begin at zero.
+    pub(super) fn tap_cursor(&self, vm: &VmId) -> Refusable<u64> {
+        let events = self
+            .backend
+            .tap_read(vm, 0)
+            .map_err(|e| super::refusal_of(&e))?;
+        Ok(events.len() as u64)
+    }
+
+    /// Return the execution restricting the view, or None for an unrestricted
+    /// view. A previous clean-room task remains private after its claim ends.
+    fn clean_view(&self, caller: &Caller, row: &VmRow) -> Refusable<Option<Execution>> {
+        if caller.operator {
+            return Ok(None);
+        }
+        self.change(|c| {
+            let task = c.task(&row.task)?;
+            if !task.clean_room() && !c.clean_worker(caller)? {
+                return Ok(None);
+            }
+            if !task.clean_claim(caller) {
+                return Err(withheld());
+            }
+            let execution = c.execution(row.execution.as_ref().ok_or_else(withheld)?)?;
+            c.check_clean_scope(caller, &task, &execution)?;
+            Ok(Some(execution))
         })
     }
 
     pub fn tap_read(&self, caller: &Caller, vm: &VmId, from_seq: u64) -> Result<Vec<TapEvent>> {
-        // Also of a VM that is gone.
-        if self.vm_row(caller, vm)?.is_none() {
-            return Err(BackendError::VmNotFound(vm.clone()).into());
+        // Also of a VM that is gone. Do not wait on a running exec.
+        let row = self
+            .vm_row(caller, vm)?
+            .ok_or_else(|| BackendError::VmNotFound(vm.clone()))?;
+        let start = match self.clean_view(caller, &row)? {
+            Some(execution) => execution.tap_start.ok_or_else(withheld)?,
+            None => 0,
+        };
+        let events = self.backend.tap_read(vm, from_seq.max(start))?;
+        // A handoff or a new clean-room claim could have intervened while
+        // fetching the log. Never return a suffix crossing that boundary.
+        if !caller.operator {
+            let current = self.vm_row(caller, vm)?.ok_or_else(withheld)?;
+            if let Some(execution) = self.clean_view(caller, &current)?
+                && (current.execution != row.execution || execution.tap_start != Some(start))
+            {
+                return Err(withheld().into());
+            }
         }
-        Ok(self.backend.tap_read(vm, from_seq)?)
+        if from_seq < start && events.is_empty() {
+            return Err(withheld().into());
+        }
+        Ok(events)
     }
 
     pub fn diff(&self, caller: &Caller, vm: &VmId, base: &SnapshotId) -> Result<Vec<DiffEntry>> {
-        let row = self.live_vm(caller, vm)?;
-        self.check_snapshot(&row, base)?;
-        Ok(self.backend.diff(vm, base)?)
+        self.with_vm(vm, || {
+            let row = self.live_vm(caller, vm)?;
+            if let Some(current) = self.clean_view(caller, &row)? {
+                let saved = match self.check_snapshot(&row, base) {
+                    Err(VmError::Backend(BackendError::SnapshotNotFound(_))) => {
+                        return Err(withheld().into());
+                    }
+                    other => other?,
+                };
+                let source = saved.execution.ok_or_else(withheld)?;
+                let origin = self.change(|c| c.execution(&source))?.identity;
+                if origin.epoch != current.identity.epoch
+                    || origin.task != current.identity.task
+                    || origin.agent != current.identity.agent
+                {
+                    return Err(withheld().into());
+                }
+            } else {
+                self.check_snapshot(&row, base)?;
+            }
+            Ok(self.backend.diff(vm, base)?)
+        })
     }
 
     /// Close a grant. Those that the control plane has made are closed by it.
@@ -1059,6 +1380,9 @@ impl Change<'_, '_> {
             return self.release_task(&row.task, reason);
         };
         let mut task = self.task(&row.task)?;
+        if task.pending_handoff(&execution) {
+            return self.fail_attempt(&mut task, reason);
+        }
         let submissions = self.submissions(&task)?;
         // Nothing of it can be accepted any more, and it cannot submit anything else.
         let is_void =
@@ -1084,6 +1408,14 @@ impl Change<'_, '_> {
         let mut rows: Vec<VmRow> = self.tx.list(stream::VM)?;
         rows.retain(|row| row.task == *id);
         if rows.is_empty() {
+            // The registration flight survives an aborted reservation. Preserve a
+            // signed TTL origin without leaving a claimable phantom task.
+            FlightRecord::new(&task, "vm.create", "failed").append(self)?;
+            self.tx.put(
+                stream::FINALIZED_MS,
+                id.as_str(),
+                &(since_epoch().as_millis() as u64),
+            )?;
             self.tx.delete(stream::TASK, id.as_str());
             return Ok(());
         }
@@ -1102,6 +1434,87 @@ mod tests {
     use super::*;
     use crate::DirBackend;
     use crate::engine::{Config, Layout};
+
+    #[test]
+    fn capture_publication_tracks_durable_ownership_and_concurrent_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = WagLedger::create(dir.path().join("ledger")).unwrap();
+        let grant = json!({"jti":"root","parent_jti":null,"tool_scopes":["shell"],
+            "reversibility":"reversible","exp_unix":u64::MAX,"cost_cap_micro_usd":10});
+        ledger
+            .issue_root(serde_json::from_value(grant).unwrap(), 0)
+            .unwrap();
+        let backend = DirBackend::new(dir.path().join("state"), ledger.clone()).unwrap();
+        let layout = Layout::beside(ledger.path());
+        let engine = Engine::open(
+            layout,
+            Arc::new(backend),
+            ledger,
+            Config {
+                flight_retention_ms: 0,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+        let me = Caller {
+            agent: AgentId::new("me").unwrap(),
+            operator: true,
+        };
+        let spec: VmSpec = serde_json::from_value(json!({"id":"a","grant_jti":"root",
+            "vcpus":1,"memory_bytes":1 << 20,"source":null}))
+        .unwrap();
+        let made = engine.create_vm(&me, &spec, None).unwrap();
+        let vm = &spec.id;
+        let root = engine.backend.workspace_root(vm).unwrap();
+        let count = || {
+            std::fs::read_dir(dir.path().join("state/snapshots"))
+                .unwrap()
+                .count()
+        };
+        std::fs::write(root.join("source"), b"version A").unwrap();
+        engine.spine.fail_next_write();
+        assert!(engine.snapshot(&me, vm).is_err());
+        assert_eq!(count(), 1);
+        assert!(engine.backend.diff(vm, &made.snapshot).is_ok());
+        let pending = engine.prepare_tree(vm).unwrap();
+        let expected = pending.batch.refs["tree"].body.sha256;
+        std::fs::write(root.join("source"), b"version B").unwrap();
+        engine.spine.fail_index_after(0);
+        assert!(engine.snapshot(&me, vm).is_err());
+        engine.spine.reload().unwrap();
+        assert_eq!(count(), 2);
+        let rows = engine.flights(&me, None).unwrap();
+        let newer = rows.last().unwrap();
+        assert!(newer.blobs.contains_key("diff"));
+        assert_ne!(expected, newer.blobs["tree"].body.sha256);
+        let staged = engine
+            .change(|c| engine.stage_tree(c, newer.clone(), pending))
+            .unwrap();
+        assert!(!staged.blobs.contains_key("diff"));
+        let omitted = staged.diff_omitted.unwrap();
+        assert_eq!(omitted.reason, "concurrent update");
+        assert_eq!(omitted.before_tree, Some(newer.blobs["tree"].body.sha256));
+        assert_eq!(omitted.after_tree, expected);
+
+        // An unsigned gap cannot authorize removing the only working copy.
+        std::fs::File::create(root.join("oversize"))
+            .unwrap()
+            .set_len((64 << 20) + 1)
+            .unwrap();
+        engine.spine.fail_next_write();
+        assert!(engine.destroy(&me, vm).is_err());
+        assert!(root.exists());
+        engine.destroy(&me, vm).unwrap();
+        assert!(!root.exists());
+
+        // A failed pruning append leaves expired files available for retry.
+        let id = newer.blobs["tree"].body.sha256;
+        engine.spine.fail_next_write();
+        assert!(engine.cas_gc(&me).is_err());
+        assert!(engine.cas_get(&me, id).is_ok());
+        assert!(engine.cas_gc(&me).unwrap().removed.contains(&id));
+        assert!(engine.cas_get(&me, id).is_err());
+    }
 
     #[test]
     fn only_a_durable_admission_keeps_the_backend_machine_on_failure() {
@@ -1252,6 +1665,24 @@ mod tests {
         assert_eq!(refusal.refusal_code, RefusalCode::KillSwitchEngaged);
         // Control: it was only that.
         engine.release_kill_switch(&operator, "go on").unwrap();
+        check().unwrap();
+
+        // Another connection of the same worker can claim a clean-room task
+        // while the command is in the backend queue. Recheck at actual start.
+        let request = json!({"objective": "isolated", "reuse_mode": "clean-room",
+            "grant": {"parent_jti":"root","tool_scopes":["shell"],"exp_unix":u64::MAX,
+            "reversibility":"reversible","cost_cap_micro_usd":1}});
+        let task = engine
+            .register_task(&me, serde_json::from_value(request).unwrap())
+            .unwrap();
+        check().unwrap();
+        engine.claim_task(&me).unwrap().unwrap();
+        check().unwrap_err();
+        assert_eq!(
+            refused.lock().unwrap().take().unwrap().refusal_code,
+            RefusalCode::PermissionDenied
+        );
+        engine.cancel_task(&me, &task.id, "finished").unwrap();
         check().unwrap();
     }
 

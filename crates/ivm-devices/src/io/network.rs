@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Connections to destinations that the host has named, and to no others.
 
+mod dns;
+use ivm_proto::backend::EndpointAddress;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ivm_proto::bus::{Device, Function};
@@ -20,18 +21,18 @@ use crate::egress::MediaPolicy;
 use crate::secret::{Secret, redact};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// For all of a transfer. The guest is stopped meanwhile, so it had better come back.
+/// Absolute cap for a bounded transfer on a synchronous host.
 const TRANSFER_TIMEOUT: Duration = Duration::from_millis(200);
-/// How long to wait before looking again whether the peer has made room.
-const RETRY: Duration = Duration::from_micros(200);
+/// Check cancellation between poll calls on a synchronous host.
+const SLICE: Duration = Duration::from_millis(5);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_NAME: usize = 128;
 
-/// Where a machine may connect to. There are no names to look up: the guest says which
-/// destination it means, and the host knows where that is.
+/// The guest selects a host-defined service. Its grant covers neither
+/// choosing addresses nor changing the resolver's local address policy.
 #[derive(Clone)]
 pub struct Destination {
-    pub address: SocketAddr,
+    pub address: EndpointAddress,
     /// Charged for each connection.
     pub cost_micro_usd: u64,
     pub media: MediaPolicy,
@@ -49,6 +50,9 @@ pub struct Network {
     shelf: Shelf,
     connections: BTreeMap<u32, Connection>,
     next: u32,
+    dns: dns::Dns,
+    polling: bool,
+    connecting: BTreeMap<String, (Instant, TcpStream)>,
 }
 
 struct Connection {
@@ -79,7 +83,27 @@ impl Network {
             shelf,
             connections: BTreeMap::new(),
             next: 1,
+            dns: dns::Dns::default(),
+            polling: false,
+            connecting: BTreeMap::new(),
         }
+    }
+
+    /// Yield to the guest while waiting for DNS or socket readiness.
+    /// A partially sent message finishes within the original transfer window.
+    /// A later request for the same service finishes its connection attempt.
+    pub fn polling(mut self) -> Self {
+        self.polling = true;
+        self
+    }
+
+    /// Supply the host resolver. It never receives guest bytes.
+    pub fn with_resolver(
+        mut self,
+        resolver: impl Fn(&str) -> io::Result<Vec<std::net::IpAddr>> + Send + Sync + 'static,
+    ) -> Self {
+        self.dns.set_resolver(resolver);
+        self
     }
 
     fn connect(
@@ -91,31 +115,62 @@ impl Network {
         let Some(destination) = self.destinations.get(name) else {
             return refuse(RefusalCode::ScopeDenied, "there is no such destination");
         };
-        if self.connections.len() >= MAX_CONNECTIONS {
-            return refuse(RefusalCode::ResourceLimit, "there are too many connections");
-        }
-        // Before anything is charged.
-        if is_over() || time_until(deadline, CONNECT_TIMEOUT).is_none() {
-            return Err(no_time());
-        }
-        // With a clock before 1970, every grant counts as expired.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(u64::MAX, |t| t.as_secs());
-        let cost = destination.cost_micro_usd;
-        self.ledger
-            .authorize(
-                &self.jti,
-                &format!("net.{name}"),
-                Reversibility::Irreversible,
-                cost,
-                now,
-            )
-            .map_err(|e| ActionableRefusal::from(&e))?;
         let cap = Instant::now() + CONNECT_TIMEOUT;
         let end = deadline.map_or(cap, |run| run.min(cap));
-        // The charge stands even if cancellation interrupts the connection attempt.
-        let stream = connect_within(destination.address, end, is_over)
-            .map_err(|e| ActionableRefusal::new(RefusalCode::ExternalFailure, e.to_string()))?;
+        if is_over() || time_until(Some(end), CONNECT_TIMEOUT).is_none() {
+            self.connecting.remove(name);
+            return Err(no_time());
+        }
+        let external =
+            |e: io::Error| ActionableRefusal::new(RefusalCode::ExternalFailure, e.to_string());
+        let scope = format!("net.{name}");
+        let check = || {
+            self.ledger
+                .status(&self.jti)
+                .and_then(|status| {
+                    status.check_usable(now_unix())?;
+                    status
+                        .grant
+                        .check_permits(&scope, Reversibility::Irreversible)
+                })
+                .map_err(|e| ActionableRefusal::from(&e))
+        };
+        let (end, stream) = if let Some((started_end, stream)) = self.connecting.remove(name) {
+            // A different call, possibly after the grant expired.
+            check()?;
+            (started_end.min(end), stream)
+        } else {
+            self.connecting
+                .retain(|_, (until, _)| *until > Instant::now());
+            if self.connections.len() + self.connecting.len() >= MAX_CONNECTIONS {
+                return refuse(RefusalCode::ResourceLimit, "there are too many connections");
+            }
+            if matches!(destination.address, EndpointAddress::Dns { .. }) {
+                check()?;
+            }
+            let address =
+                self.dns
+                    .address(name, &destination.address, end, self.polling, is_over)?;
+            if is_over() || Instant::now() >= end {
+                return Err(no_time());
+            }
+            // Charge once, immediately before starting the irreversible action.
+            self.ledger
+                .authorize(
+                    &self.jti,
+                    &scope,
+                    Reversibility::Irreversible,
+                    destination.cost_micro_usd,
+                    now_unix(),
+                )
+                .map_err(|e| ActionableRefusal::from(&e))?;
+            let stream = start_connect(address, end, is_over).map_err(external)?;
+            (end, stream)
+        };
+        if !connected(&stream, end, self.polling, is_over).map_err(external)? {
+            self.connecting.insert(name.to_owned(), (end, stream));
+            return refuse(RefusalCode::InProgress, "connection awaiting readiness");
+        }
         let id = self.next;
         self.next = id.wrapping_add(1);
         self.connections.insert(
@@ -123,7 +178,7 @@ impl Network {
             Connection {
                 stream: BufReader::new(stream),
                 policy: destination.media.clone(),
-                scope: format!("net.{name}"),
+                scope,
                 sent: vec![],
                 incoming: vec![],
                 masked: vec![],
@@ -157,22 +212,23 @@ impl Network {
             .map(|s| s.pending(&window))
             .max()
             .unwrap_or(0);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(u64::MAX, |d| d.as_secs());
-        if is_over() {
+        let now = now_unix();
+        let end = transfer_end(Instant::now(), deadline)?;
+        if is_over() || Instant::now() >= end {
             return Err(no_time());
         }
         self.ledger
             .authorize(&self.jti, &c.scope, Reversibility::Irreversible, 0, now)
             .map_err(|e| ActionableRefusal::from(&e))?;
         // Nothing was sent yet, so the connection stays as it is.
-        if is_over() {
+        if is_over() || Instant::now() >= end {
             return Err(no_time());
         }
-        let end = transfer_end(Instant::now(), deadline)?;
         let pending = window[window.len() - keep..].to_vec();
-        if let Err(e) = write_within(c.stream.get_mut(), &contents, end, is_over) {
+        if let Err(e) = write_within(c.stream.get_mut(), &contents, end, is_over, self.polling) {
+            if e.kind() == ErrorKind::WouldBlock {
+                return refuse(RefusalCode::InProgress, "waiting for send space");
+            }
             // Part of it may have been sent, so what follows would make no sense.
             self.connections.remove(&id);
             return refuse(RefusalCode::OutcomeUnknown, e.to_string());
@@ -189,14 +245,11 @@ impl Network {
         is_over: &dyn Fn() -> bool,
     ) -> Refusable<Vec<u8>> {
         let c = connection(&mut self.connections, id)?;
-        if max == 0 {
-            return Ok(Vec::new());
-        }
         let receive_end = transfer_end(Instant::now(), deadline)?;
         if is_over() {
             return Err(no_time());
         }
-        if !c.ready.is_empty() {
+        if max == 0 || !c.ready.is_empty() {
             return Ok(c.ready.drain(..max.min(c.ready.len())).collect());
         }
         let mut data = vec![0; max];
@@ -205,6 +258,7 @@ impl Network {
             &mut data,
             Some(receive_end),
             is_over,
+            self.polling,
             TcpStream::set_read_timeout,
         )? {
             Ok(len) => {
@@ -251,8 +305,31 @@ impl Network {
     }
 }
 
-/// Start one connection and wait in short slices so cancellation can interrupt the wait.
-fn connect_within(
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(u64::MAX, |t| t.as_secs())
+}
+
+fn remaining(end: Instant, is_over: &dyn Fn() -> bool) -> io::Result<Duration> {
+    let left = end.saturating_duration_since(Instant::now());
+    if is_over() || left.is_zero() {
+        return Err(ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+fn ready(stream: &TcpStream, flags: PollFlags, wait: Duration) -> io::Result<bool> {
+    let mut fds = [PollFd::new(stream, flags)];
+    let timeout = Timespec::try_from(wait).expect("at most five milliseconds");
+    match poll(&mut fds, Some(&timeout)) {
+        Ok(0) | Err(Errno::INTR) => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(_) => Ok(true),
+    }
+}
+
+fn start_connect(
     address: SocketAddr,
     end: Instant,
     is_over: &dyn Fn() -> bool,
@@ -267,42 +344,40 @@ fn connect_within(
     net::sockopt::set_socket_nosigpipe(&fd, true)?;
     let stream = TcpStream::from(fd);
     stream.set_nonblocking(true)?;
-    let remaining = || {
-        let left = end.saturating_duration_since(Instant::now());
-        if is_over() || left.is_zero() {
-            return Err(io::Error::from(ErrorKind::TimedOut));
-        }
-        Ok(left)
-    };
-    remaining()?;
+    remaining(end, is_over)?;
     match net::connect(&stream, &address) {
-        Ok(()) => {}
-        Err(Errno::INPROGRESS) => {
-            let mut fds = [PollFd::new(&stream, PollFlags::OUT)];
-            loop {
-                let slice = remaining()?.min(Duration::from_millis(10));
-                let timeout = Timespec::try_from(slice).expect("at most ten milliseconds");
-                match poll(&mut fds, Some(&timeout)) {
-                    Ok(0) | Err(Errno::INTR) => continue,
-                    Err(error) => return Err(error.into()),
-                    Ok(_) => {
-                        if let Some(error) = stream.take_error()? {
-                            return Err(error);
-                        }
-                        if !fds[0].revents().contains(PollFlags::OUT) {
-                            return Err(ErrorKind::NotConnected.into());
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-        Err(error) => return Err(error.into()),
+        Ok(()) | Err(Errno::INPROGRESS) => Ok(stream),
+        Err(error) => Err(error.into()),
     }
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
-    remaining()?;
-    Ok(stream)
+}
+
+fn connected(
+    stream: &TcpStream,
+    end: Instant,
+    polling: bool,
+    is_over: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    loop {
+        let left = remaining(end, is_over)?;
+        let slice = if polling {
+            Duration::ZERO
+        } else {
+            left.min(SLICE)
+        };
+        if ready(stream, PollFlags::OUT, slice)? {
+            if let Some(error) = stream.take_error()? {
+                return Err(error);
+            }
+            stream.peer_addr()?;
+            stream.set_nodelay(true)?;
+            remaining(end, is_over)?;
+            return Ok(true);
+        }
+        if polling {
+            remaining(end, is_over)?;
+            return Ok(false);
+        }
+    }
 }
 
 // A failed timeout update consumes no bytes. Every retry must install its own limit.
@@ -311,6 +386,7 @@ fn read_within(
     data: &mut [u8],
     deadline: Option<Instant>,
     is_over: &dyn Fn() -> bool,
+    polling: bool,
     install: impl FnOnce(&TcpStream, Option<Duration>) -> io::Result<()>,
 ) -> Refusable<io::Result<usize>> {
     let start = Instant::now();
@@ -333,7 +409,13 @@ fn read_within(
                 return Ok(Ok(n));
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                thread::sleep(RETRY.min(end.saturating_duration_since(Instant::now())));
+                if polling {
+                    return Ok(Err(e));
+                }
+                let slice = SLICE.min(end.saturating_duration_since(Instant::now()));
+                if let Err(e) = ready(stream.get_ref(), PollFlags::IN, slice) {
+                    return Ok(Err(e));
+                }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Ok(Err(e)),
@@ -355,21 +437,31 @@ fn write_within(
     data: &[u8],
     end: Instant,
     is_over: &dyn Fn() -> bool,
+    polling: bool,
 ) -> io::Result<()> {
     stream.set_nonblocking(true)?;
-    let result = write_until(stream, data, end, is_over);
-    result.and(stream.set_nonblocking(false))
+    write_until(stream, data, end, is_over, |stream, sent| {
+        // A caller retry would duplicate a prefix already on the wire. Once
+        // started, poll only for the unsent suffix under the same deadline.
+        if polling && !sent {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let slice = remaining(end, is_over)?.min(SLICE);
+        ready(stream, PollFlags::OUT, slice).map(drop)
+    })
 }
 
 /// Write all of `data` to something that never waits, before `end`. Nothing is written after
 /// that, and what was only complete by then has failed as well: this thread can have been
 /// suspended at any point.
-fn write_until(
-    to: &mut impl Write,
+fn write_until<W: Write>(
+    to: &mut W,
     mut data: &[u8],
     end: Instant,
     is_over: &dyn Fn() -> bool,
+    wait: impl Fn(&W, bool) -> io::Result<()>,
 ) -> io::Result<()> {
+    let initial = data.len();
     let check_time = || {
         if is_over() || Instant::now() >= end {
             return Err(io::Error::from(ErrorKind::TimedOut));
@@ -381,7 +473,7 @@ fn write_until(
         match to.write(data) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(len) => data = &data[len..],
-            Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(RETRY),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => wait(to, data.len() != initial)?,
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -473,12 +565,15 @@ impl BusDevice for Network {
     /// A copy of a machine must not go on with the connections of the original.
     fn reset(&mut self) {
         self.connections.clear();
+        self.connecting.clear();
+        self.dns.reset();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Read;
+    use std::thread;
 
     use super::*;
 
@@ -503,6 +598,94 @@ mod tests {
     }
 
     #[test]
+    fn polling_finishes_a_partial_send_once_and_keeps_the_socket_open() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        stream.set_nodelay(true).unwrap();
+        net::sockopt::set_socket_send_buffer_size(&stream, 16 << 10).unwrap();
+        let bytes: Vec<_> = (0..=255).cycle().take(1 << 20).collect();
+        let reader = thread::spawn(move || {
+            let mut first = [0];
+            peer.read_exact(&mut first).unwrap();
+            // Let the initial prefix fill the socket before accepting the suffix.
+            thread::sleep(Duration::from_millis(10));
+            let mut got = first.to_vec();
+            peer.read_to_end(&mut got).unwrap();
+            got
+        });
+        let end = Instant::now() + TRANSFER_TIMEOUT;
+        write_within(&mut stream, &bytes, end, &|| false, true).unwrap();
+        while let Err(e) = write_within(&mut stream, b"next", end, &|| false, true) {
+            assert_eq!(e.kind(), ErrorKind::WouldBlock);
+            thread::yield_now();
+        }
+        stream.shutdown(Shutdown::Write).unwrap();
+        let got = reader.join().unwrap();
+        assert_eq!(got.len(), bytes.len() + 4);
+        assert_eq!(&got[..bytes.len()], bytes);
+        assert_eq!(&got[bytes.len()..], b"next");
+    }
+
+    #[test]
+    fn polling_never_restarts_the_deadline_or_replays_a_partial_send() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        net::sockopt::set_socket_send_buffer_size(&stream, 4096).unwrap();
+        net::sockopt::set_socket_recv_buffer_size(&peer, 4096).unwrap();
+        let bytes = vec![1; 4 << 20];
+        let end = Instant::now() + Duration::from_millis(35);
+        let err = write_within(&mut stream, &bytes, end, &|| false, true).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(Instant::now() >= end);
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut got = Vec::new();
+        peer.read_to_end(&mut got).unwrap();
+        assert!(!got.is_empty() && got.len() < bytes.len());
+        assert_eq!(got, &bytes[..got.len()]);
+    }
+
+    #[test]
+    fn stalled_socket_honors_the_shared_transfer_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        net::sockopt::set_socket_send_buffer_size(&stream, 4096).unwrap();
+        net::sockopt::set_socket_recv_buffer_size(&peer, 4096).unwrap();
+        let limit = Duration::from_millis(35);
+        let start = Instant::now();
+        write_within(
+            &mut stream,
+            b"ok",
+            start + TRANSFER_TIMEOUT,
+            &|| false,
+            false,
+        )
+        .unwrap();
+        let mut got = [0; 2];
+        peer.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ok");
+        let bytes = vec![1; 4 << 20];
+        let start = Instant::now();
+        let send = write_within(&mut stream, &bytes, start + limit, &|| false, false);
+        assert_eq!(send.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!((limit..TRANSFER_TIMEOUT).contains(&start.elapsed()));
+        let start = Instant::now();
+        let read = read_within(
+            &mut BufReader::new(stream),
+            &mut got,
+            Some(start + limit),
+            &|| false,
+            false,
+            TcpStream::set_read_timeout,
+        );
+        assert_eq!(read.unwrap_err().refusal_code, RefusalCode::InProgress);
+        assert!((limit..TRANSFER_TIMEOUT).contains(&start.elapsed()));
+        assert_eq!(&got, b"ok");
+    }
+
+    #[test]
     fn receive_installs_the_remaining_timeout_before_consuming_bytes() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut stream =
@@ -512,20 +695,36 @@ mod tests {
         let mut data = [0];
         let allowance = Duration::from_millis(100);
         let end = Instant::now() + allowance;
-        let failed = read_within(&mut stream, &mut data, Some(end), &|| false, |_, limit| {
-            let limit = limit.unwrap();
-            assert!(limit <= allowance && limit >= end.saturating_duration_since(Instant::now()));
-            Err(ErrorKind::InvalidInput.into())
-        });
+        let failed = read_within(
+            &mut stream,
+            &mut data,
+            Some(end),
+            &|| false,
+            false,
+            |_, limit| {
+                let limit = limit.unwrap();
+                assert!(
+                    limit <= allowance && limit >= end.saturating_duration_since(Instant::now())
+                );
+                Err(ErrorKind::InvalidInput.into())
+            },
+        );
         assert_eq!(
             failed.unwrap_err().refusal_code,
             RefusalCode::ExternalFailure
         );
         assert_eq!(data, [0]);
-        let got = read_within(&mut stream, &mut data, None, &|| false, |socket, limit| {
-            assert_eq!(limit, Some(TRANSFER_TIMEOUT));
-            socket.set_read_timeout(limit)
-        });
+        let got = read_within(
+            &mut stream,
+            &mut data,
+            None,
+            &|| false,
+            false,
+            |socket, limit| {
+                assert_eq!(limit, Some(TRANSFER_TIMEOUT));
+                socket.set_read_timeout(limit)
+            },
+        );
         assert_eq!(got.unwrap().unwrap(), 1);
         assert_eq!(data, *b"x");
         drop(peer);
@@ -534,6 +733,7 @@ mod tests {
             &mut data,
             None,
             &|| false,
+            false,
             TcpStream::set_read_timeout,
         );
         assert_eq!(eof.unwrap().unwrap(), 0);
@@ -558,6 +758,7 @@ mod tests {
             &mut data,
             Some(end),
             &|| false,
+            false,
             |socket, limit| {
                 socket.set_read_timeout(limit)?;
                 thread::sleep(Duration::from_millis(80));
@@ -573,6 +774,7 @@ mod tests {
                 &mut data,
                 None,
                 &|| false,
+                false,
                 TcpStream::set_read_timeout
             )
             .unwrap()
@@ -604,13 +806,13 @@ mod tests {
             RefusalCode::InProgress
         );
         assert_eq!(
-            write_within(&mut stream, b"late", end, &|| false)
+            write_within(&mut stream, b"late", end, &|| false, false)
                 .unwrap_err()
                 .kind(),
             ErrorKind::TimedOut
         );
         let next = transfer_end(Instant::now(), None).unwrap();
-        write_within(&mut stream, b"live", next, &|| false).unwrap();
+        write_within(&mut stream, b"live", next, &|| false, false).unwrap();
         stream.shutdown(Shutdown::Write).unwrap();
         let mut received = Vec::new();
         peer.read_to_end(&mut received).unwrap();
@@ -626,10 +828,16 @@ mod tests {
         };
         let checked = std::cell::Cell::new(false);
         let end = Instant::now() + Duration::from_secs(10);
-        let result = write_until(&mut peer, b"abcd", end, &|| checked.replace(true));
+        let result = write_until(
+            &mut peer,
+            b"abcd",
+            end,
+            &|| checked.replace(true),
+            |_, _| unreachable!(),
+        );
         assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
         assert_eq!(peer.taken, b"ab");
-        write_until(&mut peer, b"cd", end, &|| false).unwrap();
+        write_until(&mut peer, b"cd", end, &|| false, |_, _| unreachable!()).unwrap();
         assert_eq!(peer.taken, b"abcd");
     }
 
@@ -642,7 +850,13 @@ mod tests {
                 pause,
                 taken: Vec::new(),
             };
-            let result = write_until(&mut peer, b"all of it", Instant::now() + limit, &|| false);
+            let result = write_until(
+                &mut peer,
+                b"all of it",
+                Instant::now() + limit,
+                &|| false,
+                |_, _| unreachable!(),
+            );
             (result.map_err(|e| e.kind()), peer.taken)
         };
         // The rest would fit into the next write, which comes too late.

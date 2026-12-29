@@ -375,6 +375,26 @@ unsafe fn remap(
     }
 }
 
+/// Guest-visible identification registers, distinct from writable execution state.
+pub const ID_AA64PFR1_EL1: u16 = 0xc021;
+pub const PFR1_SME: u64 = 0xf << 24;
+
+/// The feature baseline is fixed for the lifetime of the hardware vCPU.
+/// None denotes registers missing from the host API, distinct from a zero value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuFeatures {
+    pub id_aa64pfr0_el1: u64,
+    pub id_aa64pfr1_el1: u64,
+    pub id_aa64pfr2_el1: Option<u64>,
+    pub id_aa64isar: [Option<u64>; 3],
+    pub id_aa64mmfr: [Option<u64>; 5],
+    pub id_aa64dfr: [Option<u64>; 2],
+    pub id_aa64smfr0_el1: Option<u64>,
+    pub id_aa64zfr0_el1: Option<u64>,
+    pub sme_state: bool,
+}
+
 /// `SMPRI_EL1`, `SMCR_EL1` and `TPIDR2_EL0`, which only a host with SME has.
 pub const SME_REGS: [u16; 3] = [0xc094, 0xc096, 0xde85];
 

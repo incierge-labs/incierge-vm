@@ -146,6 +146,10 @@ pub struct FakeVcpu {
 }
 
 impl VcpuBackend for FakeVcpu {
+    fn configure_features(&mut self) -> Result<crate::CpuFeatures> {
+        Ok(crate::CpuFeatures::default())
+    }
+
     fn kicker(&self) -> Kicker {
         Box::new(|| Ok(()))
     }

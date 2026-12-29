@@ -32,6 +32,8 @@ pub const OUTPUT_LIMIT: usize = 64 << 10;
 
 /// How much is read from a stream at once, at most.
 const CHUNK: usize = 16 << 10;
+/// Captured bytes per stream for the developer guest.
+pub const SERIAL_OUTPUT_LIMIT: usize = 16 << 20;
 const POLL: Duration = Duration::from_millis(2);
 /// Bound on cleaning up after a command that has ended.
 const CLEANUP: Duration = Duration::from_secs(1);
@@ -58,6 +60,10 @@ pub enum ExecError {
 /// The timeout includes finding and loading the program, which a filesystem that does not
 /// respond can hold up without limit.
 pub fn run(command: &ExecCommand) -> Result<ExitReceipt, ExecError> {
+    run_limited(command, OUTPUT_LIMIT)
+}
+
+pub(crate) fn run_limited(command: &ExecCommand, limit: usize) -> Result<ExitReceipt, ExecError> {
     let Some((program, args)) = command.argv.split_first() else {
         return Err(ExecError::Invalid("argv is empty"));
     };
@@ -80,6 +86,8 @@ pub fn run(command: &ExecCommand) -> Result<ExitReceipt, ExecError> {
         .stdin(Stdio::null())
         .process_group(0);
     let (mut stdout, mut stderr) = capture_output(&mut prepared)?;
+    stdout.limit = limit;
+    stderr.limit = limit;
     let announced = Announcement::new()?;
     refuse_after(&mut prepared, start, timeout, &announced);
     let claim = Claim::new();
@@ -423,6 +431,7 @@ struct Capture<R> {
     pipe: R,
     open: bool,
     bytes: Vec<u8>,
+    limit: usize,
     total_len: u64,
     hasher: Sha256,
     /// How much to read at once: [`CHUNK`], or less, but not nothing. Tests need less, as
@@ -437,6 +446,7 @@ impl<R: Read + AsFd> Capture<R> {
             pipe,
             open: true,
             bytes: Vec::new(),
+            limit: OUTPUT_LIMIT,
             total_len: 0,
             hasher: Sha256::new(),
             chunk_len: CHUNK,
@@ -471,7 +481,7 @@ impl<R: Read + AsFd> Capture<R> {
         let chunk = &chunk[..len];
         self.hasher.update(chunk);
         self.total_len += len as u64;
-        let kept = len.min(OUTPUT_LIMIT - self.bytes.len());
+        let kept = len.min(self.limit - self.bytes.len());
         self.bytes.extend_from_slice(&chunk[..kept]);
         Ok(self.open)
     }

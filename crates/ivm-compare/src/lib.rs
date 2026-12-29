@@ -113,6 +113,7 @@ impl System {
         };
         Some(Substrate {
             program: parts.program.clone(),
+            uses_virtualization_framework: matches!(self, Self::A),
             args,
             readable,
             format,

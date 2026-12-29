@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::rpc::{self, RpcError, VmCreated};
-use crate::server::MAX_REQUEST_BYTES;
+use crate::server::{MAX_REQUEST_BYTES, connect_socket};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -57,9 +57,10 @@ pub struct Client {
 }
 
 impl Client {
+    /// Open a control socket using a path of 1–95 UTF-8 bytes.
     pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self {
-            stream: BufReader::new(UnixStream::connect(path)?),
+            stream: BufReader::new(connect_socket(path.as_ref())?),
             next_id: 0,
         })
     }
@@ -143,6 +144,10 @@ impl Client {
     pub fn diff(&mut self, vm: &VmId, base: &SnapshotId) -> Result<Vec<DiffEntry>, ClientError> {
         let (vm, base) = (vm.clone(), base.clone());
         self.typed("vm.diff", rpc::DiffParams { vm, base })
+    }
+
+    pub fn snapshot(&mut self, vm: &VmId) -> Result<SnapshotId, ClientError> {
+        self.typed("vm.snapshot", rpc::VmParams { vm: vm.clone() })
     }
 
     pub fn rollback(&mut self, vm: &VmId, to: &SnapshotId) -> Result<(), ClientError> {

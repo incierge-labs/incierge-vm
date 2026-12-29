@@ -5,7 +5,6 @@
 use ivm_proto::experience::{
     Decision, ExecutionRecord, Experience, MAX_TEXT, Reuse, StateChange, Verification,
 };
-use ivm_proto::wire::Writer;
 use ivm_proto::{
     ActionableRefusal, ExecutionId, ExperienceAtom, IntentOp, Receipt, RefusalCode, SealError,
     Sealed, Sha256Digest, Verdict,
@@ -16,7 +15,7 @@ use super::{Change, Refusable, internal};
 use crate::state::since_epoch;
 
 /// Of the rules by which this control plane accepts results.
-const POLICY: &str = "incierge-vm.accept.court.v2";
+pub(super) const POLICY: &str = "incierge-vm.accept.court.v3";
 
 /// What a verifier has said.
 pub(super) struct Judgment {
@@ -70,6 +69,7 @@ impl Change<'_, '_> {
         task: &Task,
         submission: &Submission,
         judgment: &Judgment,
+        evidence_digest: Sha256Digest,
     ) -> Refusable<Sha256Digest> {
         let mut execution = self.execution(&submission.execution)?;
         let parent = execution.parent.as_ref().map(|id| self.execution(id));
@@ -85,22 +85,12 @@ impl Change<'_, '_> {
             .tx
             .get(stream::EVIDENCE, submission.execution.as_str())?;
         let after = evidence.as_ref().map_or(before, |e| e.tap_head);
-        let encode = |e: serde_json::Error| internal(e.to_string());
-        let evidence_digest = Writer::new()
-            .text(&serde_json::to_string(&evidence).map_err(encode)?)
-            .text(&judgment.evidence)
-            .finish();
-        let constraints = serde_json::to_string(&task.constraints).map_err(encode)?;
-        let assumptions = Writer::new()
-            .text(&constraints)
-            .text(&execution.grant_jti)
-            .text(env!("CARGO_PKG_VERSION"))
-            .finish();
-        let purpose = Writer::new()
-            .text(task.id.as_str())
-            .text(&task.objective)
-            .finish();
-        let is_known = judgment.verdict != Verdict::Unmeasurable;
+        let assumptions = self
+            .tx
+            .get::<ReuseDecisionRecord>(stream::REUSE, submission.execution.as_str())?
+            .and_then(|decision| decision.assumptions_digest);
+        let is_known =
+            assumptions.is_some() && matches!(judgment.verdict, Verdict::Pass | Verdict::Fail);
         let now_ms = since_epoch().as_millis() as u64;
         let reason = match judgment.evidence.as_str() {
             "" => "the verifier has given no reason",
@@ -110,7 +100,7 @@ impl Change<'_, '_> {
             parent_id: execution
                 .experience
                 .or(parent.and_then(|parent| parent.experience)),
-            purpose_id: Sha256Digest::of(&purpose),
+            purpose_id: super::reuse::purpose(task),
             state: StateChange {
                 before_digest: before,
                 after_digest: after,
@@ -118,7 +108,7 @@ impl Change<'_, '_> {
             },
             decision: Decision {
                 intent_op: IntentOp::Submit,
-                assumptions_digest: Sha256Digest::of(&assumptions),
+                assumptions_digest: assumptions.unwrap_or(Sha256Digest::ZERO),
                 policy_version: POLICY.into(),
             },
             execution: ExecutionRecord {
@@ -131,21 +121,18 @@ impl Change<'_, '_> {
             verification: Verification {
                 verdict: judgment.verdict,
                 oracle_digest: judgment.oracle,
-                evidence_digest: Sha256Digest::of(&evidence_digest),
+                evidence_digest,
                 reason: shortened(reason),
             },
             reuse: Reuse {
                 eligible: is_known,
                 scope: if is_known {
-                    "this artifact, for this purpose"
+                    super::reuse::SCOPE
                 } else {
                     "none"
                 }
                 .into(),
-                invalidation_conditions: vec![
-                    "the verifier changes".into(),
-                    "the objective changes".into(),
-                ],
+                invalidation_conditions: super::reuse::invalidation_conditions(),
             },
         });
         let sealed = atom

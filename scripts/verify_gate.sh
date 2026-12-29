@@ -9,18 +9,57 @@ is_repository "$ROOT" || ROOT="$(pwd -P)"
 is_repository "$ROOT" || { echo "FAIL: neither $0 nor $ROOT is in the repository" >&2; exit 1; }
 cd "$ROOT"
 
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$PATH"
+command -v python3 >/dev/null || { echo "FAIL: install Python 3.10+ as python3" >&2; exit 1; }
+# Fail before compiling if PRIO_DARWIN_PROCESS or thread QoS indicates background work.
+python3 -B "$ROOT/scripts/check_foreground.py"
+for target in aarch64-apple-darwin aarch64-unknown-none aarch64-unknown-linux-musl; do
+  libdir=$(rustc --print target-libdir --target "$target")
+  if ! compgen -G "$libdir/libcore-*.rlib" >/dev/null; then
+    echo "FAIL: install the missing Rust target with rustup target add $target" >&2
+    exit 1
+  fi
+done
+
 # This gate signs its artifacts in place. Never rewrite another worktree's
 # binaries through an inherited Cargo target directory.
 export CARGO_TARGET_DIR="$ROOT/target"
-export TMPDIR="$CARGO_TARGET_DIR/tmp/"
-mkdir -p "$TMPDIR"
-
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$PATH"
+# Keep retained allocator regions stable across core counts without changing endurance bounds.
+export MallocSpaceEfficient=1
+# First-run Miri setup creates a temporary Cargo project. Keep it outside this workspace.
+work=$(mktemp -d /tmp/ivm-gate.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+export TMPDIR="$work/"
 
 echo "[verify_gate] 1. Checking root Cargo.toml..."
 if [ ! -f "$ROOT/Cargo.toml" ]; then
   echo "FAIL: Cargo.toml missing" >&2
   exit 1
+fi
+
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_portability.py"
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_dev_rootfs.py"
+
+# Share the discovery tests' marker check. A partial private tree must fail validation.
+private_inputs=$(python3 -B - <<'PYTHON'
+import sys
+sys.path.insert(0, "scripts")
+import check_release_sync as sync
+print(sync.has_private_inputs(sync.ROOT))
+PYTHON
+)
+if [[ "$private_inputs" == False ]]; then
+  if [[ "${1:-}" == "--freeze" ]]; then
+    echo "FAIL: --freeze requires the maintainer release manifest (absent in exported public tree)" >&2
+    exit 1
+  fi
+  echo "[verify_gate] Public OSS tree detected; skipping private release-projection self-tests"
+else
+  python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_phase0.py"
+  python3 -B "$ROOT/scripts/render_phase0_doc.py" --check
+  python3 -B "$ROOT/scripts/render_phase0_doc.py" --self-test
+  python3 -B "$ROOT/scripts/check_release_sync.py" --self-test
+  python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_release_sync.py"
 fi
 
 echo "[verify_gate] 2. Building Lv.5 bare-metal kernel (aarch64-unknown-none)..."
@@ -32,8 +71,6 @@ else
 fi
 
 echo "[verify_gate] 3. Compiling workspace test binaries..."
-work=$(mktemp -d "$ROOT/target/gate.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
 # Cargo may have to bring the lock file up to date with the manifests, and it is source, too. If
 # this does not succeed, the build does it, and then the source has changed.
 cargo metadata --format-version 1 >/dev/null 2>&1 || true
@@ -59,15 +96,15 @@ with open(sys.argv[1]) as artifacts:
             binary = d.get("executable")
             if binary and binary not in seen:
                 seen.add(binary)
-                binaries.append((d["target"]["name"], binary))
                 package = os.path.basename(os.path.dirname(d["manifest_path"]))
+                binaries.append((d["target"]["name"], binary, package))
                 names.append((os.path.basename(binary), package, d["target"]["name"]))
 # Keep latency measurements ahead of disk-intensive fleet runs regardless
 # of Cargo's incremental build order. Run every binary exactly once.
 priority = ("kernel", "hardware", "isolation", "persist", "bench")
 order = {target: n for n, target in enumerate(priority)}
-for _, binary in sorted(binaries, key=lambda item: (order.get(item[0], len(order)), item)):
-    print(binary)
+for _, binary, package in sorted(binaries, key=lambda item: (order.get(item[0], len(order)), item)):
+    print(package, binary, sep="\t")
 if not court:
     sys.exit("FAIL: missing hardware Court worker")
 # What each binary is, by the name that its results are recorded under.
@@ -85,15 +122,18 @@ if not seen or d["reason"] != "build-finished" or not d["success"]:
     sys.exit("FAIL: incomplete workspace build")
 PYTHON
 TEST_BINS=()
-while IFS= read -r bin; do
+TEST_PACKAGES=()
+while IFS=$'\t' read -r package bin; do
   test -x "$bin"
   TEST_BINS+=("$bin")
+  TEST_PACKAGES+=("$package")
 done < "$work/bins"
 # The guest kernel is not in the workspace, and its own profile is for a machine without an OS.
 # What does not touch hardware has unit tests for the host, which run with all others.
 rustc --edition 2024 --test "$ROOT/crates/ivm-guest-kernel/src/core/lib.rs" -o "$work/ivm_guest_core"
 test -x "$work/ivm_guest_core"
 TEST_BINS+=("$work/ivm_guest_core")
+TEST_PACKAGES+=("ivm-guest-kernel")
 echo "ivm_guest_core ivm-guest-kernel ivm_guest_core" >>"$work/artifacts.names"
 
 echo "[verify_gate] 4. Signing the hardware Court helper..."
@@ -101,16 +141,23 @@ sign_binary() {
   codesign --sign - --entitlements "$ROOT/entitlements.plist" --force "$1"
 }
 court=$(cat "$work/artifacts.court")
-sign_binary "$court"
-codesign --verify --strict "$court"
-shasum -a 256 "$court" > "$work/court.sha256"
+ivm="$CARGO_TARGET_DIR/debug/ivm"
+for helper in "$ivm" "$court"; do
+  sign_binary "$helper"
+  codesign --verify --strict "$helper"
+done
+shasum -a 256 "$ivm" "$court" > "$work/helpers.sha256"
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_formal_gates.py"
+# Includes the signed scripts/run_comparative_eval.py pair and host control.
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_comparative_eval.py"
 
 echo "[verify_gate] 5. Signing and running ${#TEST_BINS[@]} test binaries on hardware..."
 # Records of an earlier run, which may have been of other tests or have stopped halfway, must
 # not be taken for those of this one.
 rm -rf "$ROOT/target/assurance" && mkdir -p "$ROOT/target/assurance"
 TOTAL_PASSED=0
-for bin in "${TEST_BINS[@]}"; do
+for i in "${!TEST_BINS[@]}"; do
+  bin="${TEST_BINS[$i]}"
   # Avoid rewriting the entire suite immediately before measuring durable boot I/O.
   sign_binary "$bin"
   echo "  -> $(basename "$bin")"
@@ -120,7 +167,8 @@ for bin in "${TEST_BINS[@]}"; do
     exit "$status"
   }
   echo "$OUT"
-  printf "binary %s\n%s\n" "$(basename "$bin")" "$OUT" >>"$work/results"
+  # The lifecycle and oracle packages both have a decision test binary.
+  printf "binary %s/%s\n%s\n" "${TEST_PACKAGES[$i]}" "$(basename "$bin")" "$OUT" >>"$work/results"
   PASSED="$(printf '%s\n' "$OUT" | python3 -c 'import re,sys
 s=sys.stdin.read()
 summaries=re.findall(r"^test result: ok\.\s+(\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",s,re.M)
@@ -131,11 +179,103 @@ print(summaries[0])')"
 done
 
 # A concurrent Cargo build can replace the signed helper while tests run.
-shasum -a 256 -c "$work/court.sha256"
+shasum -a 256 -c "$work/helpers.sha256"
 python3 - "$work/results" "$work/artifacts.names" <<'PYTHON'
 import re, sys
 # Package, binary and full name of each: a test elsewhere that is called the same is another one.
 required = """
+ivm-server v0_1_living_scenarios scenario_1_environment_preflight
+ivm-server v0_1_living_scenarios scenario_2_multifile_repair
+ivm-server v0_1_living_scenarios scenario_3_daemon_restart
+ivm-server v0_1_living_scenarios scenario_4_checkpoint_handoff
+ivm-server v0_1_living_scenarios scenario_5_experience_retry
+ivm-server v0_1_living_scenarios scenario_6_clean_room
+ivm-server v0_1_living_scenarios scenario_7_durable_evidence
+ivm-server v0_1_living_scenarios scenario_8_quota_enforcement
+ivm-server lifecycle_experience signed_install_preflight_and_schema
+ivm-server lifecycle_experience sealed_export_rejects_drift_and_purge_requires_exclusive_confirmation
+ivm-server lifecycle_experience upgrade_and_uninstall_keep_the_same_history_until_explicit_purge
+ivm-server lifecycle_experience retained_inputs_follow_signed_history_through_restore_rotation_and_local_loss
+ivm-server lifecycle_experience git_export_omits_only_opaque_objects_and_checks_compressed_content
+ivm-server lifecycle_experience failed_startup_and_interrupted_purge_keep_an_exact_recovery_scope
+ivm-server lifecycle_experience invalid_input_does_not_poison_a_later_valid_boot
+ivm-server lifecycle_experience interrupted_control_removal_blocks_restart_and_resumes_without_the_spine_key
+ivm-server ivm_server cas::scrub::tests::scrub_declaration_literals_but_preserve_types_and_references
+ivm-server deterministic_schedules staged_publication_and_collection
+ivm-server deterministic_schedules handoff_and_sender_actions
+ivm-server deterministic_schedules stop_during_verification_and_commit
+ivm-server spine_trace signed_court_trace_requires_pass_and_retained_blobs
+ivm-server ivm_server cas::tests::pinned_and_publishing_objects_stay_while_scratch_can_be_collected
+ivm-server ivm_server cas::scrub::tests::scrub_only_absolute_homes_and_email_domains
+ivm-server flight_recorder_cas oversize_rewind_fences_old_execution_and_records_a_gap
+ivm-guest-init developer rejected_read_only_tree_leaves_no_stage
+ivm-guest-init ivm_guest_init protocol::tests::outputs_that_contradict_themselves_are_rejected
+ivm-lifecycle ivm_lifecycle admission::tests::the_terrain_is_that_of_this_host
+ivm-lifecycle fleet a_job_that_waits_uses_no_ram_and_goes_on_where_it_was
+ivm-proto ivm_proto wire::tests::lengths_are_checked_before_they_are_believed
+ivm-proto ivm_proto wire::tests::records_are_read_as_written_and_not_when_anything_is_missing_or_left
+ivm-devices ivm_devices bus::tests::dns_ttl_rotates_real_connections_and_charges_once_each
+ivm-devices ivm_devices io::network::dns::tests::dns_rebinding_cannot_reuse_stale_approval
+ivm-devices ivm_devices io::network::dns::tests::a_stalled_lookup_observes_both_deadline_and_cancellation
+ivm-devices ivm_devices io::network::tests::stalled_socket_honors_the_shared_transfer_deadline
+ivm-oracle decision guest_timer_advances_while_resolution_and_peer_wait_on_hvf
+ivm-server reuse_and_handoff all_modes_record_and_sealed_experience_is_scoped
+ivm-server reuse_and_handoff checkpoint_handoff_fences_the_sender_and_commits_once
+ivm-server reuse_and_handoff rollback_and_failed_reservation_preserve_recorder_provenance
+ivm-vmm ivm_vmm board::tests::drained_uart_is_lossless_and_undrained_uart_is_bounded
+ivm-vmm linux linux_serial_drains_multiple_mib_without_loss
+ivm-vmm linux linux_wall_catches_up_but_monotonic_excludes_suspension
+ivm-server linux_dev_guest linux_development_forks_streams_and_resumes_after_restart
+ivm-server linux_handoff linux_checkpoint_handoff_survives_service_restart
+ivm-server workspace_contract only_an_intact_contract_and_the_recorded_implementation_can_earn_a_receipt
+ivm-guest-init developer workspace_round_trip_preserves_bytes_modes_links_and_deletions
+ivm-guest-init developer corrupt_or_escaping_workspace_never_replaces_the_live_root
+ivm-guest-init developer serial_flow_control_and_large_binary_receipts
+ivm-guest-init developer clock_and_workspace_requests_are_exclusive_to_guest_pid_one
+ivm-server flight_recorder_cas teardown_and_recovery_retain_each_outcome_and_intermediate_edits
+ivm-server flight_recorder_cas abandoned_writes_are_removed_but_damaged_published_bodies_block_acceptance
+ivm-server flight_recorder_cas gc_and_quota_preserve_sealed_sources_and_verification_bodies
+ivm-server flight_recorder_cas missing_index_replays_signed_rows_and_refuses_corruption
+ivm-server flight_recorder_cas scrubbing_precedes_both_persistent_stores_and_preserves_benign_content
+ivm-server flight_recorder_cas apfs_enospc_keeps_the_last_published_body_and_permits_retry
+ivm-server flight_recorder_cas the_signed_backup_includes_pins_and_omits_scratch
+ivm-server flight_recorder_cas live_pins_are_private_and_a_partial_tree_cannot_earn_a_receipt
+ivm-server flight_recorder_cas destroy_withholds_unreadable_files_and_survives_oversize
+ivm-server flight_recorder_cas full_pinned_quota_still_allows_destroy
+ivm-server flight_recorder_cas command_outputs_survive_workspace_failure
+ivm-server flight_recorder_cas command_streams_have_priority_over_optional_exit_blob
+ivm-server flight_recorder_cas large_diffs_preserve_tree_digests
+ivm-server flight_recorder_cas foreign_entries_survive_gc_and_canonical_damage_is_refused
+ivm-server flight_recorder_cas expired_flights_require_signed_pruning_and_sealed_bodies_survive
+ivm-server flight_recorder_cas failed_snapshots_never_claim_capture_or_leak_storage
+ivm-server flight_recorder_cas thousand_signed_flights_rebuild_within_five_seconds_and_retain_pins
+ivm-server ivm_server spine::tests::over_budget_rebuild_requires_a_fresh_replay
+ivm-server ivm_server spine::cold::carried_flights_survive_sequence_zero_and_republished_digests
+ivm-server ivm_server engine::recorder::tests::diff_limits_include_cr_lines_and_exact_byte_boundary
+ivm-server ivm_server engine::vms::tests::capture_publication_tracks_durable_ownership_and_concurrent_changes
+ivm-server ivm_server dir_backend::tests::releasing_one_capture_preserves_another_owner_of_the_same_tree
+ivm-server ivm_server vmm_backend::releasing_machine_checkpoints_removes_only_the_last_shared_tree
+ivm-driver ivm_driver store::removing_a_tree_invalidates_the_cache_and_preserves_its_clones
+ivm-server ivm_server cas::scrub::tests::scrub_sensitive_values_without_dropping_surrounding_bytes
+ivm-server ivm_server cas::scrub::tests::scrub_preserves_source_identifiers_and_type_annotations
+ivm-server socket_paths a_short_socket_serves_a_long_layout
+ivm-server socket_paths invalid_socket_names_are_refused_before_connect_or_stale_socket_removal
+ivm-supervisor process_info a_domain_can_measure_itself_but_not_its_supervisor
+ivm-driver vz writable_attachments_use_host_caching_and_full_synchronization
+ivm-vmm ivm_vmm gic::tests::private_lines_stay_level_triggered_while_shared_lines_can_change
+ivm-vmm ivm_vmm gic::tests::pending_sgi_writes_use_only_the_addressed_bytes_and_cpu
+ivm-vmm ivm_vmm checkpoint::tests::saved_sme_values_require_hardware_state_support
+ivm-vmm ivm_vmm machine::tests::equal_tick_samples_charge_nothing_and_keep_the_fraction
+ivm-vmm ivm_vmm memory::tests::file_data_survives_sparse_compaction_and_private_writes
+ivm-vmm ivm_vmm memory::tests::unavailable_extents_do_not_imply_holes
+ivm-vmm persist sparse_save_and_compaction_leave_untouched_ram_unallocated
+ivm-vmm branching waiting_after_rewind_does_not_charge_virtual_time
+ivm-vmm branching feature_baseline_matches_guest_and_is_checked_before_restore
+ivm-assurance ivm_assurance resources::tests::compressor_occupancy_requires_a_complete_host_reading
+ivm-assurance ivm_assurance resources::tests::compressor_mode_matches_sysctl_and_missing_readings_are_errors
+ivm-assurance faults disk::a_full_disk_cannot_exhaust_the_next_scenario
+ivm-devices ivm_devices workspace::tests::host_replacement_publishes_a_complete_new_file
+ivm-bench ivm_bench report::tests::samples_within_one_counter_tick_remain_zero_and_finite
 ivm-oracle os_agent an_agent_repairs_compiles_tests_and_is_accepted_by_others
 ivm-vmm os processes_cannot_access_the_kernel
 ivm-vmm os_core files_are_intact_after_a_power_failure_at_any_write
@@ -332,7 +472,7 @@ required = [tuple(line.split()) for line in required.split("\n") if line]
 if any(len(control) != 3 for control in required) or len(set(required)) != len(required):
     sys.exit("FAIL: the list of controls is damaged")
 with open(sys.argv[2]) as f:
-    binaries = {name: (package, target) for name, package, target in map(str.split, f)}
+    binaries = {f"{package}/{name}": (package, target) for name, package, target in map(str.split, f)}
 executed, block = {}, None
 with open(sys.argv[1]) as results:
     for line in results:
@@ -355,7 +495,7 @@ for name, tests in executed.items():
         passed.setdefault((*binaries[name], test), []).append(name)
 missing = [" ".join(control) for control in required if control not in passed]
 if missing:
-    sys.exit(f"FAIL: missing M14/M15/M16/M17/M18 controls {missing}")
+    sys.exit(f"FAIL: missing M14–M18 or Step 1–3 controls {missing}")
 ambiguous = [" ".join(control) for control in required if len(passed[control]) != 1]
 if ambiguous:
     sys.exit(f"FAIL: more than one result of the controls {ambiguous}")
@@ -364,8 +504,8 @@ PYTHON
 # Each requirement must be linked to code and to tests that were executed just now.
 "$(cat "$work/artifacts.assurance")" trace verify "$work/results"
 
-if [ "$TOTAL_PASSED" -lt 735 ]; then
-  echo "FAIL: insufficient executed tests ($TOTAL_PASSED < 735)" >&2
+if [ "$TOTAL_PASSED" -lt 1300 ]; then
+  echo "FAIL: insufficient executed tests ($TOTAL_PASSED < 1300)" >&2
   exit 1
 fi
 
@@ -392,6 +532,17 @@ if [ -n "$LARGE" ]; then
   exit 1
 fi
 
+# Studio runs the mandatory Tier 1 campaign. A canary never certifies a freeze.
+if [[ "${1:-}" == "--freeze" || "$(sysctl -n machdep.cpu.brand_string)" == "Apple M5 Max" ]]; then
+  python3 -B "$ROOT/scripts/run_formal_tier1.py" --kani --mutants
+  python3 -B "$ROOT/scripts/verify_tla_trace.py" --tlc
+else
+  echo "[verify_gate] M1 canary only. Tier 1 and freeze remain unverified."
+fi
+LITERALS="$ROOT/config/literals.json"
+[ -f "$LITERALS" ] || LITERALS="$ROOT/config/literals.example.json"
+python3 -B "$ROOT/scripts/scan_forensic.py" --all --literals "$LITERALS"
+
 echo "[verify_gate] 7. Fuzzing with ASan, then Miri, and the evidence of both..."
 # What is published has to be about this very source, and complete. That damaged reports are
 # noticed is tested with the same report.
@@ -411,6 +562,16 @@ if [ "$AUDITS" -ne 0 ]; then
   echo "FAIL: the audits are UNMEASURABLE or have findings ($TOTAL_PASSED tests have passed)." >&2
   echo "      scripts/cvp_audit.py makes them, and needs access to both tools." >&2
   exit 1
+fi
+
+if [[ "${1:-}" == "--freeze" ]]; then
+  python3 -B - <<'PYTHON'
+import json
+from pathlib import Path
+freeze = json.loads(Path("state/v0_1_release_manifest.json").read_bytes())["freeze"]
+if freeze["status"] != "verified" or freeze["missing_receipts"]:
+    raise SystemExit("Freeze held. Missing receipts include " + ", ".join(freeze["missing_receipts"]))
+PYTHON
 fi
 
 echo "[verify_gate] PASS (total_passed_tests=$TOTAL_PASSED)"

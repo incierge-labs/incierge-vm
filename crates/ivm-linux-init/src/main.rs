@@ -12,6 +12,8 @@
 //! | `keep TEXT`, `recall` | state in the memory of this process |
 //! | `mix N` | a computation that takes `N` steps and depends on what is kept |
 //! | `random` | 16 bytes from the kernel |
+//! | `sync HOST_MS` | reconcile wall time and read both Linux clocks |
+//! | `stream N` | send N bytes of a deterministic pattern |
 //! | `sleep MS` | wait for a timer |
 //! | `spawn CODE` | start a process that exits with `CODE`, and wait for it |
 //! | `agent TASK STRATEGY` | work on a mission, see [`ivm_guest_core::agent`] |
@@ -163,10 +165,23 @@ fn run(input: &[u8], kept: &mut Text, lines: &mut Lines<READ_LIMIT>) -> Result<(
             linux::random(&mut bytes)?;
             println!("random {:032x}", u128::from_be_bytes(bytes));
         }
+        b"sync" => {
+            let (wall, mono) = linux::sync_clock(number(argument)?)?;
+            println!("{wall} {mono}");
+        }
+        b"stream" => {
+            let pattern = core::array::from_fn::<_, 4096, _>(|i| b'A' + (i % 26) as u8);
+            let mut left = number(argument)? as usize;
+            while left > 0 {
+                let len = left.min(pattern.len());
+                linux::write(1, &pattern[..len])?;
+                left -= len;
+            }
+        }
         b"sleep" => {
-            let before = linux::monotonic_ms();
+            let before = linux::monotonic_ms()?;
             linux::sleep_ms(number(argument)?)?;
-            println!("slept {} ms", linux::monotonic_ms() - before);
+            println!("slept {} ms", linux::monotonic_ms()? - before);
         }
         b"spawn" => {
             let code = number(argument)? as i32;

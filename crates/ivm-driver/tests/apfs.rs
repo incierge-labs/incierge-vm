@@ -76,8 +76,10 @@ fn private_bytes(path: &Path) -> u64 {
         )
     };
     assert_eq!(result, 0, "{}", io::Error::last_os_error());
-    assert_eq!({ reply.len } as usize, size_of::<Reply>());
-    u64::try_from({ reply.private_size }).unwrap()
+    let len = reply.len;
+    let private_size = reply.private_size;
+    assert_eq!(len as usize, size_of::<Reply>());
+    u64::try_from(private_size).unwrap()
 }
 
 /// A raw disk image of deterministic, incompressible content.

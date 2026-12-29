@@ -64,7 +64,14 @@ pub(super) struct Completion {
     payment_floor: Option<(ivm_proto::LedgerHead, u64)>,
 }
 
+enum Preparation {
+    None,
+    Submission(Refusable<super::recorder::PreparedTree>),
+    ResumeChecked,
+}
+
 enum Step {
+    CheckResume(ivm_proto::VmId),
     /// Nothing is left to do.
     Done(IntentOutcome),
     Replay(Call),
@@ -92,7 +99,10 @@ impl Engine {
     /// Do what `frame` asks for.
     pub fn call(&self, caller: &Caller, frame: &IntentFrame) -> Refusable<IntentOutcome> {
         self.call_unexplained(caller, frame).map_err(|refusal| {
-            if refusal.refusal_code == RefusalCode::IdentityMismatch {
+            if matches!(
+                refusal.refusal_code,
+                RefusalCode::IdentityMismatch | RefusalCode::PermissionDenied
+            ) {
                 return refusal;
             }
             let execution = self
@@ -137,10 +147,60 @@ impl Engine {
             self.settle_left_over()?;
             self.retry_completion(caller, frame, request)?;
         }
+        // Hold the VM lock across physical admission and the signed resume.
+        // A capacity refusal must leave the execution suspended and retryable.
+        if frame.intent_op == IntentOp::Resume {
+            let vm = self.change(|c| {
+                Ok(c.execution(&frame.execution_id)?
+                    .identity
+                    .branch
+                    .vm()
+                    .clone())
+            })?;
+            return self.with_vm(&vm, || {
+                self.dispatch_intent(caller, frame, request, Preparation::None)
+            });
+        }
+        // A local submission captures the same quiescent tree as exec and
+        // destroy. Never wait for the VM lock while holding the Spine writer.
+        if frame.intent_op == IntentOp::Submit {
+            let execution = self.change(|c| c.execution(&frame.execution_id))?;
+            let vm = execution.identity.branch.vm();
+            if caller.operator || caller.agent == execution.identity.agent {
+                return self.with_vm(vm, || {
+                    // Even a duplicate submission from before a handoff must
+                    // be fenced before reading the successor's workspace.
+                    self.change(|c| {
+                        let task = c.task(&execution.identity.task)?;
+                        c.check_clean_scope(caller, &task, &execution)?;
+                        if task.handoff.is_some() {
+                            check_epoch(&task, execution.identity.epoch)?;
+                        }
+                        Ok(())
+                    })?;
+                    let tree = self.prepare_tree(vm).map(|mut tree| {
+                        self.cas
+                            .capture(&mut tree.batch, "source", &frame.payload_bytes);
+                        tree
+                    });
+                    self.dispatch_intent(caller, frame, request, Preparation::Submission(tree))
+                });
+            }
+        }
+        self.dispatch_intent(caller, frame, request, Preparation::None)
+    }
+
+    fn dispatch_intent(
+        &self,
+        caller: &Caller,
+        frame: &IntentFrame,
+        request: Sha256Digest,
+        prepared: Preparation,
+    ) -> Refusable<IntentOutcome> {
         let mut told = None;
         let name = op_id(&frame.execution_id, frame.call_seq, &request);
         let step = self.change_with_recovery(
-            |c| self.begin(c, caller, frame, request, &mut told),
+            |c| self.begin(c, caller, frame, request, &mut told, prepared),
             |step| {
                 self.forget_pending(&name);
                 // A durable marker has no worker. Use the normal retryable
@@ -157,11 +217,38 @@ impl Engine {
         {
             capability.cancel(&external_ref);
         }
-        let context = match step {
-            Step::Done(outcome) => return Ok(outcome),
-            Step::Replay(call) => return self.replay(call),
-            Step::Perform(context) => context,
-        };
+        let context =
+            match step {
+                Step::CheckResume(vm) => {
+                    // Backend I/O must run outside the Spine writer. Recheck the
+                    // epoch, policy and sequence before publishing the outcome.
+                    let parked = self.backend.persistent_suspension(&vm);
+                    if parked {
+                        self.backend
+                            .resume(&vm)
+                            .map_err(|e| super::refusal_of(&e))?;
+                    }
+                    let result =
+                        self.dispatch_intent(caller, frame, request, Preparation::ResumeChecked);
+                    if parked
+                        && result.is_err()
+                        && self
+                            .change(|c| {
+                                Ok(c.execution(&frame.execution_id)?.state
+                                    == ExecutionState::Suspended)
+                            })
+                            .unwrap_or(false)
+                    {
+                        self.backend
+                            .suspend(&vm)
+                            .map_err(|e| super::refusal_of(&e))?;
+                    }
+                    return result;
+                }
+                Step::Done(outcome) => return Ok(outcome),
+                Step::Replay(call) => return self.replay(call),
+                Step::Perform(context) => context,
+            };
         let result = catch_unwind(AssertUnwindSafe(|| self.perform(&context, frame)))
             .unwrap_or_else(|_| Err(internal(format!("{} panicked", frame.intent_op.name()))));
         self.finish(&context, frame, result)
@@ -175,6 +262,7 @@ impl Engine {
         frame: &IntentFrame,
         request: Sha256Digest,
         told: &mut Option<(CapabilityId, String)>,
+        prepared: Preparation,
     ) -> Refusable<Step> {
         use IntentOp::*;
         let op = frame.intent_op;
@@ -187,11 +275,18 @@ impl Engine {
             let why = format!("execution {id} belongs to another agent");
             return refuse(RefusalCode::IdentityMismatch, why);
         }
+        c.check_clean_scope(caller, &task, &execution)?;
         if op == Discover {
             return self.discover(&execution).map(Step::Done);
         }
         if op == Observe {
-            let state = self.observe(c, &execution, &task, payload(frame)?)?;
+            let state = self.observe(
+                c,
+                &execution,
+                &task,
+                payload(frame)?,
+                !caller.operator && task.clean_claim(caller),
+            )?;
             return Ok(Step::Done(IntentOutcome::Observed { state }));
         }
 
@@ -315,10 +410,28 @@ impl Engine {
             }
             Authorize => Some(self.derive_grant(c, &mut context, frame)?),
             Suspend => Some(suspend(c, &mut context, payload(frame)?)?),
+            Resume
+                if context.execution.state == ExecutionState::Suspended
+                    && !matches!(prepared, Preparation::ResumeChecked) =>
+            {
+                return Ok(Step::CheckResume(
+                    context.execution.identity.branch.vm().clone(),
+                ));
+            }
             Resume => Some(resume(c, &mut context)?),
             Cancel => Some(cancel(c, &mut context, payload(frame)?, told)?),
             Submit => {
-                let artifact = self.artifacts.put(&frame.payload_bytes)?;
+                let Preparation::Submission(tree) = prepared else {
+                    return Err(internal("submission has no workspace"));
+                };
+                let batch = tree?;
+                let artifact = Sha256Digest::of(&frame.payload_bytes);
+                let mut record =
+                    crate::cas::FlightRecord::new(&context.task, "vm.submit", "submitted")
+                        .branch(&context.execution);
+                record.artifact = Some(artifact);
+                self.stage_tree(c, record, batch)?.append(c)?;
+                self.artifacts.put(&frame.payload_bytes)?;
                 let source = Source::Execution;
                 let task = &mut context.task;
                 c.submit(task, id, artifact, source, "submitted")?;
@@ -341,7 +454,7 @@ impl Engine {
                     return refuse(RefusalCode::UncommittedBranch, why);
                 }
                 let wanted: ArtifactPayload = payload(frame)?;
-                c.accept(&mut context.task, &wanted, &self.artifacts)?;
+                c.accept(&mut context.task, &wanted, self)?;
                 None
             }
             Reconcile => None,
@@ -460,6 +573,7 @@ impl Engine {
                     "the execution belongs to another agent",
                 ));
             }
+            c.check_clean_scope(caller, &c.task(&execution.identity.task)?, &execution)?;
             // A reload after an index failure can already have the completed row.
             let marker = c.tx.get::<Call>(stream::CALL, &key)?;
             if marker.is_some_and(|m| {
@@ -619,6 +733,7 @@ impl Engine {
         execution: &Execution,
         task: &Task,
         what: ObservePayload,
+        clean: bool,
     ) -> Refusable<Value> {
         Ok(match what {
             ObservePayload::Execution => json!(execution),
@@ -632,6 +747,9 @@ impl Engine {
             }
             ObservePayload::Operation { op_id } => {
                 let op = c.operation(task, &op_id)?;
+                if clean && op.epoch != task.epoch {
+                    return Err(super::reuse::withheld());
+                }
                 // What has become of its own ones is always for it.
                 if op.execution != *execution.identity.branch.execution() {
                     check_works_on(execution, task)?;
@@ -650,6 +768,13 @@ impl Engine {
                 check_works_on(execution, task)?;
                 let submissions: Vec<Submission> = c.tx.list(stream::SUBMISSION)?;
                 let is_it = |s: &Submission| s.task == task.id && s.artifact == artifact;
+                if clean
+                    && !submissions
+                        .iter()
+                        .any(|s| is_it(s) && s.epoch == task.epoch)
+                {
+                    return Err(super::reuse::withheld());
+                }
                 if !submissions.iter().any(is_it) {
                     let why = format!("artifact {artifact} was not submitted for this task");
                     return Err(not_found(why));
@@ -841,7 +966,7 @@ impl Engine {
             |c| {
                 c.check_running()?;
                 self.check_anchor(c)?;
-                let (_, task) = c.check_acting(id)?;
+                let (_, task) = c.check_acting_for(&context.caller, id)?;
                 // It can have passed since the call was admitted.
                 check_deadline(&task, c.now)?;
                 self.check_may_spend(c, &context.caller, &lineage)?;
@@ -860,7 +985,7 @@ impl Engine {
                 let execution_id = id.clone();
                 let epoch = task.epoch;
                 let permit = self.call_permit(task.constraints.deadline_unix, move |engine, c| {
-                    let (execution, task) = c.check_acting(&execution_id)?;
+                    let (execution, task) = c.check_acting_for(&caller, &execution_id)?;
                     check_epoch(&task, epoch)?;
                     if execution.grant_jti != lineage[0] || execution.discarded {
                         return Err(internal("the execution lost its authority"));
@@ -964,7 +1089,9 @@ impl Engine {
     // Judging.
 
     fn judge(&self, task: &Task, wanted: &ArtifactPayload) -> Refusable<IntentOutcome> {
+        let source = self.change(|c| self.verified_source(c, &c.submission(task, wanted)?))?;
         let artifact = self.artifacts.get(&wanted.artifact)?;
+        let mut output = crate::cas::Batch::default();
         let mut judgment = Judgment {
             verdict: Verdict::Unmeasurable,
             evidence: "the host has no verifier".into(),
@@ -975,6 +1102,8 @@ impl Engine {
                 // Before and after, or it could have been exchanged in between.
                 let oracle = verifier.digest()?;
                 let (verdict, evidence) = verifier.judge(&task.objective, &artifact);
+                self.cas
+                    .capture(&mut output, "verifier", evidence.as_bytes());
                 if verifier.digest()? != oracle {
                     return Err(std::io::Error::other("it was changed while it was running"));
                 }
@@ -984,9 +1113,10 @@ impl Engine {
                         evidence,
                         oracle,
                     };
-                    let result = self
-                        .corroborate(task, wanted, &artifact, &host)
+                    let (result, proof) = self
+                        .corroborate(task, wanted, &artifact, &host, &source)
                         .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    self.cas.capture(&mut output, "court", &proof);
                     return Ok((result.verdict, result.evidence, result.oracle));
                 }
                 Ok((verdict, evidence, oracle))
@@ -1006,6 +1136,16 @@ impl Engine {
                 judgment.verdict = Verdict::Unmeasurable;
             }
         }
+        // A verifier diagnostic can contain private case data. Keep its
+        // scrubbed bytes in the flight log, but never in an atom or reply.
+        if judgment.verdict == Verdict::Unmeasurable {
+            if !output.refs.contains_key("verifier") {
+                self.cas
+                    .capture(&mut output, "verifier", judgment.evidence.as_bytes());
+            }
+            judgment.evidence = "the independent verdict is unmeasurable".into();
+        }
+        judgment.evidence = self.cas.text(&judgment.evidence);
         let (verdict, evidence) = self.change(|c| {
             let mut now = c.task(&task.id)?;
             // It was judged by an objective that may not be the current one.
@@ -1015,7 +1155,42 @@ impl Engine {
             if matches!(submission.verdict, Verdict::Pass | Verdict::Fail) {
                 return Ok((submission.verdict, submission.evidence));
             }
-            submission.experience = Some(c.learn(&now, &submission, &judgment)?);
+            let mut record = self.verified_source(c, &submission)?;
+            if record.blobs.get("tree") != source.blobs.get("tree") {
+                return Err(ActionableRefusal::unmeasurable(
+                    "submission changed during verification",
+                ));
+            }
+            record.event = "task.verify".into();
+            record.at_unix_ms = crate::state::since_epoch().as_millis() as u64;
+            record.state = match judgment.verdict {
+                Verdict::Pass => "passed",
+                Verdict::Fail => "rejected",
+                _ => "unmeasurable",
+            }
+            .into();
+            record.verdict = Some(judgment.verdict);
+            let evidence =
+                c.tx.get::<Evidence>(stream::EVIDENCE, submission.execution.as_str())?;
+            let verdict = serde_json::json!({
+                "verdict": judgment.verdict,
+                "reason": judgment.evidence,
+                "oracle": judgment.oracle,
+                "execution": evidence,
+                "source": record.blobs,
+                "outputs": output.refs,
+            });
+            let bytes = serde_json::to_vec(&verdict).map_err(|e| internal(e.to_string()))?;
+            let digest = output.add(
+                "verdict",
+                bytes,
+                ivm_proto::MediaType::new("application/json").unwrap(),
+                false,
+            );
+            submission.experience = Some(c.learn(&now, &submission, &judgment, digest)?);
+            c.reuse_result(&submission.execution, Some(judgment.verdict))?;
+            record.experience_id = submission.experience;
+            self.publish(c, record, output)?;
             submission.verdict = judgment.verdict;
             submission.evidence = judgment.evidence;
             let (verdict, evidence) = (submission.verdict, submission.evidence.clone());
@@ -1046,7 +1221,7 @@ impl Engine {
         self.change(|c| {
             c.check_running()?;
             let mut task = c.task(task)?;
-            c.accept(&mut task, wanted, &self.artifacts)
+            c.accept(&mut task, wanted, self)
         })?;
         Ok(IntentOutcome::Committed {
             artifact: wanted.artifact,
@@ -1280,7 +1455,7 @@ impl Change<'_, '_> {
         &mut self,
         task: &mut Task,
         wanted: &ArtifactPayload,
-        artifacts: &crate::artifacts::Artifacts,
+        engine: &Engine,
     ) -> Refusable<()> {
         let accepted = Accepted {
             execution: wanted.execution.clone(),
@@ -1314,14 +1489,20 @@ impl Change<'_, '_> {
         check_deadline(task, self.now)?;
         // A verdict covers these exact bytes. Never release the outbox
         // against a missing or replaced object, even for an operator.
+        let artifacts = &engine.artifacts;
         artifacts.get(&wanted.artifact)?;
         let proof = submission
             .evidence
             .strip_prefix("court:")
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| ActionableRefusal::unmeasurable("missing Court evidence"))?;
-        artifacts.get(&proof)?;
+        engine.check_contract(&artifacts.get(&proof)?)?;
         self.write_receipt(task, &submission)?;
+        let mut record = engine.verified_source(self, &submission)?;
+        record.event = "task.complete".into();
+        record.state = "committed".into();
+        record.at_unix_ms = crate::state::since_epoch().as_millis() as u64;
+        record.append(self)?;
         for mut op in self.tx.list::<Operation>(stream::OPERATION)? {
             if op.state == OperationState::Staged && self.is_part_of(&op, task, &accepted)? {
                 op.state = OperationState::Released;
@@ -1458,7 +1639,7 @@ mod tests {
             } = self;
             let request = frame.digest().unwrap();
             let step = engine
-                .change(|c| engine.begin(c, me, frame, request, &mut None))
+                .change(|c| engine.begin(c, me, frame, request, &mut None, Preparation::None))
                 .unwrap();
             let Step::Perform(context) = step else {
                 panic!("it is not done in one transaction");

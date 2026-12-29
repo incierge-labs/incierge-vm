@@ -28,7 +28,8 @@ use serde_json::{Map, Value, json};
 
 use crate::adapter::HostConfig;
 use crate::engine::model::{
-    Constraints, Execution, GrantRow, KillSwitch, Schedule, TRANSITIONS, Task, VmRow,
+    Constraints, Execution, GrantRow, Handoff, HandoffPacket, KillSwitch, ReuseDecisionRecord,
+    ReuseMode, Schedule, TRANSITIONS, Task, VmRow,
 };
 use crate::engine::{RegisterTask, ResolveEffect, ResolveTask, Status, VmError, refusal_of};
 use crate::jobs::JobView;
@@ -87,6 +88,9 @@ pub struct CreateParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ForkParams {
     pub parent: VmId,
+    /// Optional immutable checkpoint, otherwise fork from the live state.
+    #[serde(default)]
+    pub snapshot: Option<SnapshotId>,
     /// Made up if missing.
     #[serde(default)]
     pub child: Option<VmId>,
@@ -179,6 +183,23 @@ pub struct WhoAmI {
 #[serde(deny_unknown_fields)]
 pub struct TaskParams {
     pub task: TaskId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimParams {
+    #[serde(default)]
+    pub task: Option<TaskId>,
+    #[serde(default)]
+    pub reuse_mode: Option<ReuseMode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskView {
+    #[serde(flatten)]
+    pub task: Task,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reuse: Vec<ReuseDecisionRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -359,6 +380,18 @@ pub struct UpgradeParams {
     pub interrupt_vms: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlightParams {
+    pub task: Option<TaskId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlobParams {
+    pub sha256: ivm_proto::Sha256Digest,
+}
+
 type SchemaFn = fn(&mut SchemaGenerator) -> Schema;
 
 pub struct Method {
@@ -389,6 +422,23 @@ const fn operator<P: JsonSchema, R: JsonSchema>(name: &'static str, about: &'sta
 
 /// Every method that there is.
 pub const METHODS: &[Method] = &[
+    method::<VmParams, SnapshotId>("vm.snapshot", "Capture a workspace and machine checkpoint."),
+    method::<FlightParams, Vec<crate::cas::FlightRecord>>(
+        "flight.list",
+        "Read permitted flight records, optionally for one task.",
+    ),
+    method::<BlobParams, Vec<u8>>(
+        "cas.get",
+        "Read the verified bytes of a permitted flight blob.",
+    ),
+    method::<NoParams, crate::cas::Status>(
+        "cas.status",
+        "Measure storage, retention and cold replay.",
+    ),
+    operator::<NoParams, crate::cas::Collection>(
+        "cas.gc",
+        "Sign a pruning record for expired flight data and reclaim unpinned objects.",
+    ),
     operator::<ManagementParams, VmCreated>(
         "vm.create_management",
         "Provision a host-owned management VM (operator only).",
@@ -410,9 +460,17 @@ pub const METHODS: &[Method] = &[
     method::<RegisterParams, Registered>("agent.register", "Give the calling process a name."),
     method::<NoParams, WhoAmI>("agent.whoami", "Who the kernel says the caller is."),
     method::<RegisterTask, Task>("task.register", "Register a goal, and reserve its budget."),
-    method::<TaskParams, Task>("task.get", "Read an own task."),
+    method::<TaskParams, TaskView>("task.get", "Read a task and its execution decisions."),
+    method::<HandoffPacket, Handoff>(
+        "task.handoff",
+        "Fence the current epoch and reserve its checkpoint for one successor.",
+    ),
+    method::<FlightParams, Vec<ReuseDecisionRecord>>(
+        "reuse.list",
+        "Read selection, drift and transfer outcomes.",
+    ),
     method::<NoParams, Vec<Task>>("task.list", "Read all own tasks."),
-    method::<NoParams, Option<Task>>("task.claim", "Get the most important task that waits."),
+    method::<ClaimParams, Option<Task>>("task.claim", "Get the most important task that waits."),
     method::<UpdateTaskParams, Task>("task.update", "Change a goal, which starts a new epoch."),
     method::<CancelTaskParams, Task>("task.cancel", "Give up a task."),
     method::<AttemptParams, Task>("task.fail", "Report that an attempt has failed."),
@@ -499,6 +557,13 @@ pub fn schema() -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "transport": "JSON-RPC 2.0, one message per line, on a Unix socket",
         "methods": methods,
+        "cli": {
+            "env-check": "[--json] [STATE_DIR]",
+            "export-data": "LEDGER DEST [--scrub-verify] [--require-complete] [--redaction-input PATH]...",
+            "purge-data": "LEDGER --confirm [--state-dir PATH | --allow-missing-runtime]",
+            "uninstall": "PREFIX LEDGER [--dry-run | --confirm] [--purge-data]",
+            "upgrade": "SOCKET LEDGER BINARY"
+        },
         "intent_payloads": payloads,
         "task_transitions": transitions,
         "error_data": error_data,
@@ -581,7 +646,9 @@ impl From<BackendError> for RpcError {
             BackendError::VmExists(_) => VM_EXISTS,
             BackendError::InvalidRequest(_) => INVALID_PARAMS,
             BackendError::Wag(_) => WAG_ERROR,
-            BackendError::Uncommitted(_) | BackendError::Halted => REFUSED,
+            BackendError::Uncommitted(_)
+            | BackendError::Halted
+            | BackendError::ResourceExhausted(_) => REFUSED,
             _ => INTERNAL_ERROR,
         };
         let refusal = refusal_of(&e);

@@ -132,6 +132,8 @@ fn daemon() -> Daemon {
                     offset: 0,
                     required: b"good".into(),
                     historical_failure: b"bad".into(),
+                    workspace_pins: Default::default(),
+                    artifact_path: None,
                 },
             }),
             verifier: Some(Arc::new(CommandVerifier {

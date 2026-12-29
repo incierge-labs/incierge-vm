@@ -68,7 +68,12 @@ fn message(payload: &[u8]) {
         assert_eq!(
             Request::id_of(payload),
             Some(match request {
-                Request::Ping { id } | Request::Shutdown { id } | Request::Exec { id, .. } => id,
+                Request::Ping { id }
+                | Request::Shutdown { id }
+                | Request::Exec { id, .. }
+                | Request::Import { id, .. }
+                | Request::Export { id }
+                | Request::SyncClock { id, .. } => id,
             })
         );
         again(&request);

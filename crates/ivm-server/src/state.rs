@@ -132,6 +132,7 @@ fn with<V: 'static, T>(
 
 /// Hears from a backend what a receipt does not say, or what cannot wait for it.
 pub(crate) struct Watcher {
+    pub(crate) output_gap: OnceLock<String>,
     charged: OnceLock<u64>,
     of_tools: AtomicU64,
     before_rewind: Box<dyn Fn() -> Result<(), BackendError> + Send + Sync>,
@@ -145,6 +146,7 @@ impl Watcher {
     ) -> Self {
         Self {
             charged: OnceLock::new(),
+            output_gap: OnceLock::new(),
             of_tools: AtomicU64::new(0),
             before_rewind: Box::new(before_rewind),
         }

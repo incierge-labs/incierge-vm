@@ -24,6 +24,8 @@ const SETTLE_AGAIN: u64 = 30;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterTask {
+    #[serde(default)]
+    pub reuse_mode: Option<ReuseMode>,
     /// Made up if missing.
     #[serde(default)]
     pub id: Option<TaskId>,
@@ -98,7 +100,11 @@ impl Engine {
             {
                 return Err(invalid("the schedule has changed"));
             }
-            if c.tx.get::<Task>(stream::TASK, id.as_str())?.is_some() {
+            if c.tx.get::<Task>(stream::TASK, id.as_str())?.is_some()
+                || c.tx
+                    .get::<u64>(stream::FINALIZED_MS, id.as_str())?
+                    .is_some()
+            {
                 let why = format!("there already is a task {id}");
                 return Err(ActionableRefusal::new(RefusalCode::AlreadyExists, why));
             }
@@ -114,6 +120,8 @@ impl Engine {
                 grant_jti = format!("{grant_jti}:{}", random_hex());
             }
             let mut task = Task {
+                reuse_mode: request.reuse_mode,
+                handoff: None,
                 grant_jti,
                 owns_grant: true,
                 id,
@@ -135,8 +143,9 @@ impl Engine {
                 created_unix: c.now,
                 updated_unix: c.now,
             };
-            c.put_task(&mut task)?;
             self.check_may_spend(c, caller, &lineage)?;
+            self.prompt(c, &mut task, "task.register")?;
+            c.put_task(&mut task)?;
             if let Some((schedule, now)) = occurrence {
                 Self::note_registration(c, schedule, now, Ok(&task))?;
             }
@@ -211,8 +220,9 @@ impl Engine {
                 task.model_index = 0;
             }
             c.end_all_executions(&mut task, "the goal has changed", Ending::Discard)?;
-            task.epoch = task.epoch.next();
+            task.advance_epoch();
             task.agent = None;
+            self.prompt(c, &mut task, "task.update")?;
             c.queue_or_hold(&mut task, "the goal has changed")?;
             Ok(task)
         })
@@ -228,9 +238,11 @@ impl Engine {
                     ActionableRefusal::new(RefusalCode::AlreadyCommitted, why).at(task.epoch)
                 );
             }
-            c.end_all_executions(&mut task, reason, Ending::Discard)?;
+            let reason = self.cas.text(reason);
+            c.end_all_executions(&mut task, &reason, Ending::Discard)?;
+            crate::cas::FlightRecord::new(&task, "task.cancel", "canceled").append(c)?;
             if task.state != TaskState::Canceled {
-                task.epoch = task.epoch.next();
+                task.advance_epoch();
             }
             c.transition(&mut task, TaskState::Canceled, reason)?;
             c.close_grant(&task);
@@ -240,10 +252,37 @@ impl Engine {
 
     /// Give the caller the most important task that is waiting, if any.
     pub fn claim_task(&self, caller: &Caller) -> Refusable<Option<Task>> {
+        self.claim_with_mode(caller, None, None)
+    }
+
+    pub fn claim_with_mode(
+        &self,
+        caller: &Caller,
+        wanted: Option<&TaskId>,
+        mode: Option<ReuseMode>,
+    ) -> Refusable<Option<Task>> {
+        if let Some(task) = self.claim_checkpoint(caller, wanted, mode)? {
+            return Ok(Some(task));
+        }
         self.change(|c| {
             c.check_running()?;
             let mut queued = Vec::new();
             for mut task in c.tx.list::<Task>(stream::TASK)? {
+                // An abandoned continuation can be reclaimed as a fresh attempt.
+                let base = task
+                    .handoff
+                    .as_ref()
+                    .map_or(task.reuse_mode, |h| h.base_reuse_mode);
+                if mode.or(base) == Some(ReuseMode::Resume)
+                    || wanted.is_some_and(|id| id != &task.id)
+                    || (task.state == TaskState::Queued
+                        && task
+                            .handoff
+                            .as_ref()
+                            .is_some_and(|h| h.successor.epoch == task.epoch))
+                {
+                    continue;
+                }
                 let is_free = task.state == TaskState::Queued || is_abandoned(&task);
                 let is_offered = task.owns_grant || task.owner == caller.agent;
                 if !is_free || !is_offered || is_overdue(&task, c.now) {
@@ -268,9 +307,14 @@ impl Engine {
                 // Whoever had it may still be there, and must not interfere.
                 let why = "somebody else has claimed the task";
                 c.end_all_executions(&mut task, why, Ending::Discard)?;
-                task.epoch = task.epoch.next();
+                task.advance_epoch();
             }
             task.agent = Some(caller.agent.clone());
+            task.clear_handoff();
+            if mode.is_some() {
+                task.reuse_mode = mode;
+            }
+            self.prompt(c, &mut task, "task.claim")?;
             c.transition(&mut task, TaskState::Running, "claimed")?;
             Ok(Some(task))
         })
@@ -290,7 +334,8 @@ impl Engine {
             check_controls(&task, caller)?;
             check_epoch(&task, epoch)?;
             check_active(&task)?;
-            c.fail_attempt(&mut task, reason)?;
+            crate::cas::FlightRecord::new(&task, "task.fail", "failed").append(c)?;
+            c.fail_attempt(&mut task, &self.cas.text(reason))?;
             Ok(task)
         })
     }
@@ -315,7 +360,7 @@ impl Engine {
                     if !task.executions.is_empty() {
                         // Whoever claims it next must not share it with them.
                         c.end_all_executions(&mut task, reason, Ending::Discard)?;
-                        task.epoch = task.epoch.next();
+                        task.advance_epoch();
                     }
                     task.agent = None;
                     task.failed_attempts = 0;
@@ -354,7 +399,7 @@ impl Engine {
                 let why = format!("no other model is permitted: {reason}");
                 // Somebody else may go on after this, so the attempt is over.
                 c.end_all_executions(&mut task, &why, Ending::Discard)?;
-                task.epoch = task.epoch.next();
+                task.advance_epoch();
                 task.agent = None;
                 c.hold_task(
                     &mut task,
@@ -462,7 +507,11 @@ impl Engine {
                 return Err(not_found(format!("there is no grant {}", lineage[0])));
             }
             self.check_may_spend(c, caller, &lineage)?;
+            let mut request = request;
+            self.scrub_constraints(&mut request.constraints);
+            request.objective = self.cas.text(&request.objective);
             let schedule = Schedule {
+                reuse_mode: request.reuse_mode,
                 id: id.into(),
                 owner: caller.agent.clone(),
                 objective: request.objective,
@@ -505,8 +554,9 @@ impl Engine {
             for mut task in c.tx.list::<Task>(stream::TASK)? {
                 let waits = task.state == TaskState::Queued || task.state.is_active();
                 if waits && task.accepted.is_none() && is_overdue(&task, now) {
+                    crate::cas::FlightRecord::new(&task, "task.deadline", "timed_out").append(c)?;
                     c.end_all_executions(&mut task, "the deadline has passed", Ending::Discard)?;
-                    task.epoch = task.epoch.next();
+                    task.advance_epoch();
                     let options = [NextAction::ReduceScope, NextAction::AskHuman];
                     c.hold_task(&mut task, "the deadline has passed", &options)?;
                 }
@@ -528,6 +578,7 @@ impl Engine {
             operator: schedule.by_operator,
         };
         let request = RegisterTask {
+            reuse_mode: schedule.reuse_mode,
             id: Some(TaskId::mint()),
             objective: schedule.objective.clone(),
             constraints: schedule.constraints.clone(),
@@ -604,6 +655,7 @@ pub(super) fn check_owns(schedule: &Schedule, caller: &Caller) -> Refusable<()> 
 /// What somebody gets to see of a task who has worked on it, and does not any more.
 fn outline(task: Task) -> Task {
     Task {
+        handoff: None,
         agent: None,
         objective: String::new(),
         constraints: Constraints::default(),
@@ -728,7 +780,7 @@ impl Change<'_, '_> {
     /// End the current attempt. Whatever it was doing belongs to the past epoch.
     pub(super) fn fail_attempt(&mut self, task: &mut Task, reason: &str) -> Refusable<()> {
         self.end_all_executions(task, reason, Ending::Discard)?;
-        task.epoch = task.epoch.next();
+        task.advance_epoch();
         task.failed_attempts = task.failed_attempts.saturating_add(1);
         task.agent = None;
         if task.failed_attempts >= task.constraints.max_attempts {
@@ -788,6 +840,7 @@ impl Change<'_, '_> {
         if execution.state == ExecutionState::Ended {
             return Ok(());
         }
+        self.reuse_result(id, None)?;
         execution.state = ExecutionState::Ended;
         execution.reason = reason.into();
         execution.wake_on = None;

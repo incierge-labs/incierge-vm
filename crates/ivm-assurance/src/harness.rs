@@ -157,10 +157,14 @@ fn supervise(inject: Injector, deadline: Duration) -> Result<(Probe, Option<Stri
     };
     let thread = thread::Builder::new().name("injector".into()).spawn(body);
     let thread = thread.map_err(|e| format!("it has no thread: {e}"))?;
-    let ended = wait(&told, deadline)?;
-    // What it has kept in its thread is gone before the next one starts.
-    leave(thread, PATIENCE)?;
-    Ok(ended)
+    let ended = wait(&told, deadline);
+    // Give even a late injector a bounded chance to release its private resources.
+    // Preserve the original timeout regardless of whether cleanup succeeds.
+    let limit = if ended.is_ok() { PATIENCE } else { LATE };
+    let joined = leave(thread, limit);
+    let result = ended?;
+    joined?;
+    Ok(result)
 }
 
 /// Wait until `thread` is gone, but for no longer than `limit`: what it has kept for itself is

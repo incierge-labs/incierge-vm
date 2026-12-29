@@ -220,7 +220,7 @@ fn wait(child: Child, timeout: Duration) -> io::Result<ExitStatus> {
     loop {
         let status = child.try_wait()?;
         // Also if it has ended by now, as nobody knows whether that was in time.
-        if start.elapsed() > timeout {
+        if start.elapsed() >= timeout {
             return Err(io::Error::other("its self-check takes too long"));
         }
         if let Some(status) = status {
@@ -370,13 +370,13 @@ fn listens(child: &mut Child, expected: &Path) -> Result<(), String> {
     let socket = socket.ok_or_else(|| format!("it does not listen, but says {line:?}"))?;
     // It has the same working directory, so this is the same file for both.
     let absolute = |path: &Path| std::path::absolute(path).map_err(|e| e.to_string());
-    let path = absolute(Path::new(socket))?;
-    if path != absolute(expected)? {
+    let path = PathBuf::from(socket);
+    if absolute(&path)? != absolute(expected)? {
         let expected = expected.display();
         return Err(format!("it does not listen on {expected}, but on {socket}"));
     }
     // This can wait for as long as the other side accepts nobody. Once that is gone, it ends.
-    by(deadline, move || UnixStream::connect(path))
+    by(deadline, move || crate::server::connect_socket(&path))
         .map_err(|e| format!("cannot start socket check: {e}"))?
         .ok_or_else(|| "it takes too long to accept a connection".to_owned())
         .and_then(|connected| connected.map_err(|e| e.to_string()))

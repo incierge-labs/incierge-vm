@@ -7,7 +7,7 @@ fn main() {
         println!("cargo:rerun-if-changed={guest}/{input}");
     }
     let target = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("guest");
-    if env::var_os("CARGO_CFG_FUZZING").is_some() {
+    if env::var_os("CARGO_CFG_FUZZING").is_some() || env::var_os("CARGO_CFG_KANI").is_some() {
         // The flags of `cargo fuzz` are not for a kernel, and what is fuzzed has no Court.
         // An empty file is no kernel, so nothing can be judged by such a build.
         let release = target.join("aarch64-unknown-none/release");

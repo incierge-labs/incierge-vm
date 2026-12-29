@@ -14,6 +14,9 @@ use serde_json::Value;
 
 /// Names of the streams.
 pub mod stream {
+    pub const FINALIZED_MS: &str = "task_finalized_ms";
+    pub const PRUNING: &str = "flight_pruning";
+    pub const FLIGHT: &str = "flight";
     pub const AGENT: &str = "agent";
     pub const TASK: &str = "task";
     pub const SCHEDULE: &str = "schedule";
@@ -25,6 +28,8 @@ pub mod stream {
     pub const OPERATION: &str = "operation";
     pub const SUBMISSION: &str = "submission";
     /// One [`ExperienceRow`](super::ExperienceRow) for each judgment.
+    pub const REUSE: &str = "reuse";
+    pub const HANDOFF: &str = "handoff";
     pub const EXPERIENCE: &str = "experience";
     /// One [`Receipt`](ivm_proto::Receipt) for each task with an accepted result.
     pub const RECEIPT: &str = "receipt";
@@ -158,6 +163,11 @@ pub struct Accepted {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Task {
+    /// None is the original API, which never selects experience implicitly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_mode: Option<ReuseMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
     pub id: TaskId,
     /// The agent that has registered it.
     pub owner: AgentId,
@@ -193,15 +203,116 @@ pub struct Task {
 }
 
 impl Task {
+    pub(super) fn clear_handoff(&mut self) {
+        if let Some(handoff) = self.handoff.take() {
+            self.reuse_mode = handoff.base_reuse_mode;
+        }
+    }
+
+    pub(super) fn advance_epoch(&mut self) {
+        self.clear_handoff();
+        self.epoch = self.epoch.next();
+    }
+
+    pub(super) fn pending_handoff(&self, execution: &ExecutionId) -> bool {
+        self.state == TaskState::Queued
+            && self.handoff.as_ref().is_some_and(|h| {
+                h.successor.epoch == self.epoch && h.packet.execution == *execution
+            })
+    }
+
     pub fn model(&self) -> Option<&str> {
         let model = self.constraints.models.get(self.model_index);
         model.map(String::as_str)
     }
 }
 
+/// The read policy is independent of recording and of commit authority.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReuseMode {
+    #[default]
+    CleanRoom,
+    Resume,
+    Fork,
+    ExperienceReuse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReuseOutcome {
+    Pending,
+    PositiveTransfer,
+    Neutral,
+    NegativeTransfer,
+    Unverified,
+}
+
+/// The only part of a verdict exported as experience. Neither arbitrary
+/// verifier output nor a path to private evidence belongs in this view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectedAtom {
+    pub atom_id: Sha256Digest,
+    pub why_selected: String,
+    pub verdict: Verdict,
+    pub artifact: Sha256Digest,
+    pub duration_us: u64,
+    pub cost_micro_usd: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExcludedAtom {
+    pub candidate_id: Sha256Digest,
+    pub why_excluded: String,
+    pub precondition_drift: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReuseDecisionRecord {
+    pub execution: ExecutionId,
+    pub task: TaskId,
+    pub epoch: Epoch,
+    pub mode: ReuseMode,
+    pub referenced_atoms: Vec<Sha256Digest>,
+    pub selected: Vec<SelectedAtom>,
+    pub excluded: Vec<ExcludedAtom>,
+    pub precondition_drift_detected: bool,
+    pub outcome: ReuseOutcome,
+    pub assumptions_digest: Option<Sha256Digest>,
+}
+
+/// A signed, single-recipient continuation of the suspended VM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffPacket {
+    pub task: TaskId,
+    pub epoch: Epoch,
+    pub execution: ExecutionId,
+    pub to_agent: AgentId,
+    pub summary: String,
+    pub completed_steps: Vec<String>,
+    pub next_hypothesis: String,
+    pub snapshot_or_vm: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Handoff {
+    /// Restore the original claim policy when this continuation ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_reuse_mode: Option<ReuseMode>,
+    #[serde(flatten)]
+    pub packet: HandoffPacket,
+    pub from_agent: AgentId,
+    pub successor: ExecutionIdentity,
+    pub workspace_digest: Sha256Digest,
+    pub flight_cursor: u64,
+}
+
 /// Register the same kind of task again and again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Schedule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_mode: Option<ReuseMode>,
     pub id: String,
     pub owner: AgentId,
     pub objective: String,
@@ -250,6 +361,10 @@ pub struct VmRow {
 /// They last as long as the snapshots, which is until the next start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotRow {
+    #[serde(default)]
+    pub execution: Option<ExecutionId>,
+    #[serde(default)]
+    pub log_head: Option<Sha256Digest>,
     pub snapshot: SnapshotId,
     pub task: TaskId,
     pub agent: AgentId,
@@ -273,6 +388,10 @@ pub enum ExecutionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Execution {
     pub identity: ExecutionIdentity,
+    /// First sequence in this VM's tap belonging to this execution.
+    /// Pre-migration executions lack a trustworthy boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tap_start: Option<u64>,
     /// The execution that this one continues or is a copy of.
     pub parent: Option<ExecutionId>,
     pub grant_jti: String,

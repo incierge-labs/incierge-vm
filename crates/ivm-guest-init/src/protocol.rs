@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use ivm_proto::Sha256Digest;
 
 use crate::codec::{DecodeError, Encode, Reader, put_bytes, put_len, put_texts};
-use crate::process::OUTPUT_LIMIT;
+use crate::process::{OUTPUT_LIMIT, SERIAL_OUTPUT_LIMIT};
 
 /// Incremented for incompatible changes.
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -25,6 +25,19 @@ pub enum Request {
     Exec {
         id: u64,
         command: ExecCommand,
+    },
+    /// Replace /workspace as one verified unit.
+    Import {
+        id: u64,
+        tree: Vec<u8>,
+    },
+    Export {
+        id: u64,
+    },
+    /// Set the wall clock from the host's sample before releasing work.
+    SyncClock {
+        id: u64,
+        unix_ns: u64,
     },
     /// Stop serving. As PID 1, power the machine off.
     Shutdown {
@@ -59,6 +72,19 @@ pub enum Response {
         id: u64,
         receipt: ExitReceipt,
     },
+    Imported {
+        id: u64,
+        sha256: Sha256Digest,
+    },
+    Tree {
+        id: u64,
+        tree: Vec<u8>,
+    },
+    Clock {
+        id: u64,
+        realtime_ns: u64,
+        monotonic_ns: u64,
+    },
     ShuttingDown {
         id: u64,
     },
@@ -75,7 +101,12 @@ impl Response {
     pub fn id(&self) -> Option<u64> {
         match *self {
             Self::Ready { .. } => None,
-            Self::Pong { id } | Self::Exit { id, .. } | Self::ShuttingDown { id } => Some(id),
+            Self::Pong { id }
+            | Self::Exit { id, .. }
+            | Self::ShuttingDown { id }
+            | Self::Imported { id, .. }
+            | Self::Tree { id, .. }
+            | Self::Clock { id, .. } => Some(id),
             Self::Error { id, .. } => id,
         }
     }
@@ -125,7 +156,7 @@ pub enum Exit {
 /// One output stream of a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
-    /// The first [`OUTPUT_LIMIT`](crate::process::OUTPUT_LIMIT) bytes.
+    /// The first [`OUTPUT_LIMIT`] bytes or [`SERIAL_OUTPUT_LIMIT`] on ttyS0.
     pub bytes: Vec<u8>,
     /// Length and digest of everything that was written.
     pub total_len: u64,
@@ -135,6 +166,9 @@ pub struct Output {
 const PING: u8 = 1;
 const EXEC: u8 = 2;
 const SHUTDOWN: u8 = 3;
+const IMPORT: u8 = 4;
+const EXPORT: u8 = 5;
+const SYNC_CLOCK: u8 = 6;
 
 /// The variant, the id, and for [`Request::Exec`] the command.
 impl Encode for Request {
@@ -143,9 +177,18 @@ impl Encode for Request {
             Self::Ping { id } => (PING, id),
             Self::Exec { id, .. } => (EXEC, id),
             Self::Shutdown { id } => (SHUTDOWN, id),
+            Self::Import { id, .. } => (IMPORT, id),
+            Self::Export { id } => (EXPORT, id),
+            Self::SyncClock { id, .. } => (SYNC_CLOCK, id),
         };
         into.push(kind);
         into.extend(id.to_be_bytes());
+        if let Self::Import { tree, .. } = self {
+            put_bytes(into, tree);
+        }
+        if let Self::SyncClock { unix_ns, .. } = self {
+            into.extend(unix_ns.to_be_bytes());
+        }
         if let Self::Exec { command, .. } = self {
             into.extend(command.timeout_ms.to_be_bytes());
             put_texts(into, &command.argv);
@@ -181,6 +224,15 @@ impl Request {
                     },
                 }),
                 SHUTDOWN => Ok(Self::Shutdown { id }),
+                IMPORT => Ok(Self::Import {
+                    id,
+                    tree: reader.bytes()?.to_vec(),
+                }),
+                EXPORT => Ok(Self::Export { id }),
+                SYNC_CLOCK => Ok(Self::SyncClock {
+                    id,
+                    unix_ns: reader.u64()?,
+                }),
                 _ => Err(DecodeError::Unknown("request")),
             }
         })
@@ -198,6 +250,9 @@ const PONG: u8 = 2;
 const EXIT: u8 = 3;
 const SHUTTING_DOWN: u8 = 4;
 const ERROR: u8 = 5;
+const IMPORTED: u8 = 6;
+const TREE: u8 = 7;
+const CLOCK: u8 = 8;
 
 impl Encode for Response {
     fn encode(&self, into: &mut Vec<u8>) {
@@ -222,6 +277,26 @@ impl Encode for Response {
                 }
                 put_texts(into, &receipt.scrubbed_env);
             }
+            Self::Imported { id, sha256 } => {
+                into.push(IMPORTED);
+                into.extend(id.to_be_bytes());
+                into.extend(sha256.0);
+            }
+            Self::Tree { id, tree } => {
+                into.push(TREE);
+                into.extend(id.to_be_bytes());
+                put_bytes(into, tree);
+            }
+            Self::Clock {
+                id,
+                realtime_ns,
+                monotonic_ns,
+            } => {
+                into.push(CLOCK);
+                into.extend(id.to_be_bytes());
+                into.extend(realtime_ns.to_be_bytes());
+                into.extend(monotonic_ns.to_be_bytes());
+            }
             Self::ShuttingDown { id } => {
                 into.push(SHUTTING_DOWN);
                 into.extend(id.to_be_bytes());
@@ -239,6 +314,15 @@ impl Encode for Response {
 
 impl Response {
     pub fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_limited(payload, OUTPUT_LIMIT)
+    }
+
+    /// Check the larger capture contract of the developer guest.
+    pub fn decode_serial(payload: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_limited(payload, SERIAL_OUTPUT_LIMIT)
+    }
+
+    fn decode_limited(payload: &[u8], limit: usize) -> Result<Self, DecodeError> {
         Reader::all(payload, |reader| match reader.u8()? {
             READY => Ok(Self::Ready {
                 protocol: reader.u32()?,
@@ -249,12 +333,25 @@ impl Response {
                 receipt: ExitReceipt {
                     exit: Exit::decode(reader)?,
                     duration_ms: reader.u64()?,
-                    stdout: Output::decode(reader)?,
-                    stderr: Output::decode(reader)?,
+                    stdout: Output::decode(reader, limit)?,
+                    stderr: Output::decode(reader, limit)?,
                     scrubbed_env: reader.names()?,
                 },
             }),
             SHUTTING_DOWN => Ok(Self::ShuttingDown { id: reader.u64()? }),
+            IMPORTED => Ok(Self::Imported {
+                id: reader.u64()?,
+                sha256: Sha256Digest(reader.array()?),
+            }),
+            TREE => Ok(Self::Tree {
+                id: reader.u64()?,
+                tree: reader.bytes()?.to_vec(),
+            }),
+            CLOCK => Ok(Self::Clock {
+                id: reader.u64()?,
+                realtime_ns: reader.u64()?,
+                monotonic_ns: reader.u64()?,
+            }),
             ERROR => Ok(Self::Error {
                 id: reader.option(Reader::u64)?,
                 code: ErrorCode::decode(reader)?,
@@ -310,7 +407,7 @@ impl Exit {
 }
 
 impl Output {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>, limit: usize) -> Result<Self, DecodeError> {
         let output = Self {
             bytes: reader.bytes()?.to_vec(),
             total_len: reader.u64()?,
@@ -318,7 +415,7 @@ impl Output {
         };
         // The guest is not trusted to have counted, cut or hashed correctly.
         let len = output.bytes.len() as u64;
-        if len != output.total_len.min(OUTPUT_LIMIT as u64)
+        if len != output.total_len.min(limit as u64)
             || (len == output.total_len && output.sha256 != Sha256Digest::of(&output.bytes))
         {
             return Err(DecodeError::Inconsistent("output"));

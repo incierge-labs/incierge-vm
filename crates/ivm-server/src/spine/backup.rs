@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Copies of the state that can be proven to be complete.
+//! Signed backups and scrubbed exports with explicit CAS omission accounting.
 //!
 //! A backup is a directory with all segments of the log, their sealed keys, the
 //! WAG ledger, the artifacts, and a signed manifest with the digests of all of
@@ -31,6 +31,17 @@ pub(crate) const SPINE: &str = "spine";
 pub(crate) const LEDGER: &str = "wag.jsonl";
 pub(crate) const ARTIFACTS: &str = "artifacts";
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OmittedBlob {
+    pub sha256: Sha256Digest,
+    pub size_bytes: u64,
+}
+
+fn complete_by_default() -> bool {
+    true
+}
+
 /// What is in a backup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +56,11 @@ pub struct Manifest {
     pub state_sha256: Sha256Digest,
     /// By path, relative to the backup.
     pub files: BTreeMap<String, Sha256Digest>,
+    // Old v2 backups had no omissions and must still verify as complete.
+    #[serde(default = "complete_by_default")]
+    pub complete: bool,
+    #[serde(default)]
+    pub omitted_binary_blobs: Vec<OmittedBlob>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,7 +101,7 @@ pub fn create(
 
     // Record names, lengths and permissions while the writer is still. Appending to
     // the current segment or rotating it cannot change its recorded prefix.
-    let (mut manifest, log, objects, text) = spine.frozen(|rows, spine_head| {
+    let (mut manifest, log, objects, cas, text) = spine.frozen(|rows, spine_head| {
         let log = Tree::capture(spine.dir(), &|name| {
             matches!(name, LOCK | cold::KEY | "cold") || name.ends_with(".jsonl")
         })
@@ -96,6 +112,38 @@ pub fn create(
             .then(|| Tree::capture(artifacts, &|name| !name.starts_with('.')))
             .transpose()
             .map_err(io)?;
+        // Include precisely the pinned bodies. Scratch can be reclaimed as soon
+        // as the writer lock is released and must not be exported.
+        use crate::engine::model::stream;
+        let index = rows.flights.checked()?;
+        let blobs = artifacts.with_file_name("cas").join("blobs");
+        let mut roots = std::collections::BTreeSet::new();
+        let mut omitted_binary_blobs = vec![];
+        for sha256 in index.required().collect::<std::collections::BTreeSet<_>>() {
+            let name = sha256.to_string();
+            if let Some(size_bytes) = index.omitted_size(&sha256)
+                && !blobs.join(&name).try_exists().map_err(io)?
+            {
+                omitted_binary_blobs.push(OmittedBlob { sha256, size_bytes });
+            } else {
+                roots.insert(name);
+            }
+        }
+        for id in crate::cas::Cas::sealed_refs(
+            all(rows, stream::EXPERIENCE)?,
+            all(rows, stream::RECEIPT)?,
+            all(rows, stream::SUBMISSION)?,
+        ) {
+            let name = id.to_string();
+            if blobs.join(&name).try_exists().map_err(io)? {
+                roots.insert(name);
+            }
+        }
+        let cas = if roots.is_empty() {
+            None
+        } else {
+            Some(Tree::capture(&blobs, &|name| roots.contains(name)).map_err(io)?)
+        };
         let (text, ledger_head) = ledger.export().map_err(|e| Unmeasurable(e.to_string()))?;
         let manifest = Manifest {
             schema: SCHEMA.into(),
@@ -105,8 +153,10 @@ pub fn create(
             ledger_head,
             state_sha256: rows.digest(),
             files: BTreeMap::new(),
+            complete: omitted_binary_blobs.is_empty(),
+            omitted_binary_blobs,
         };
-        Ok((manifest, log, objects, text))
+        Ok((manifest, log, objects, cas, text))
     })?;
     let copied = to.join(SPINE);
     log.copy(&copied).map_err(io)?;
@@ -119,18 +169,15 @@ pub fn create(
     if let Some(objects) = objects {
         objects.copy(&to.join(ARTIFACTS)).map_err(io)?;
     }
+    if let Some(cas) = cas {
+        fs::create_dir(to.join("cas")).map_err(io)?;
+        cas.copy(&to.join("cas/blobs")).map_err(io)?;
+        sync_dir(&to.join("cas")).map_err(io)?;
+    }
     write(&to.join(LEDGER), &text).map_err(io)?;
     manifest.files = digests(to, true)?;
 
-    let encode = |e: serde_json::Error| Unmeasurable(format!("cannot encode the manifest: {e}"));
-    let text = serde_json::value::to_raw_value(&manifest).map_err(encode)?;
-    let digest = Sha256Digest::of(text.get().as_bytes());
-    let signed = Signed {
-        manifest: text,
-        sig: cold::sign_digest(&spine.sealer(), SIGNATURE_DOMAIN, &digest)?,
-    };
-    let signed = serde_json::to_vec(&signed).map_err(encode)?;
-    write(&to.join(MANIFEST), &signed).map_err(io)?;
+    sign_manifest(spine, to, &manifest)?;
     // A backup that cannot be restored is none.
     verify(to, manifest.root)?;
     sync_dir(to).map_err(io)?;
@@ -139,7 +186,45 @@ pub fn create(
     Ok(manifest)
 }
 
-/// Verify that the backup in `dir` is complete, unaltered, and consistent.
+fn sign_manifest(spine: &Spine, to: &Path, manifest: &Manifest) -> Result<()> {
+    let encode = |e: serde_json::Error| Unmeasurable(format!("cannot encode the manifest: {e}"));
+    let text = serde_json::value::to_raw_value(manifest).map_err(encode)?;
+    let digest = Sha256Digest::of(text.get().as_bytes());
+    let signed = Signed {
+        manifest: text,
+        sig: cold::sign_digest(&spine.sealer(), SIGNATURE_DOMAIN, &digest)?,
+    };
+    let signed = serde_json::to_vec(&signed).map_err(encode)?;
+    let path = to.join(MANIFEST);
+    write(&path, &signed).map_err(|e| Unmeasurable::at(&path, e))
+}
+
+/// Only an offline export can remove bodies. Start from a verified full copy,
+/// checking signed flight references again after signing the omissions.
+pub(crate) fn omit_binary(
+    spine: &Spine,
+    dir: &Path,
+    manifest: &mut Manifest,
+    omitted: Vec<OmittedBlob>,
+) -> Result<()> {
+    if omitted.is_empty() {
+        return Ok(());
+    }
+    for blob in &omitted {
+        let name = format!("cas/blobs/{}", blob.sha256);
+        if manifest.files.remove(&name) != Some(blob.sha256) {
+            return Err(Unmeasurable::at(dir, "unexpected omitted blob"));
+        }
+        fs::remove_file(dir.join(name)).map_err(|e| Unmeasurable::at(dir, e))?;
+    }
+    sync_dir(&dir.join("cas/blobs")).map_err(|e| Unmeasurable::at(dir, e))?;
+    manifest.complete = false;
+    manifest.omitted_binary_blobs.extend(omitted);
+    manifest.omitted_binary_blobs.sort_by_key(|b| b.sha256);
+    sign_manifest(spine, dir, manifest)
+}
+
+/// Verify the backup or export, including its declared completeness.
 pub fn verify(dir: &Path, trusted_root: Sha256Digest) -> Result<Manifest> {
     let path = dir.join(MANIFEST);
     let bad = |why: &str| Unmeasurable::at(&path, why);
@@ -177,6 +262,56 @@ pub fn verify(dir: &Path, trusted_root: Sha256Digest) -> Result<Manifest> {
     use crate::engine::model::{
         Call, Execution, LEDGER_ANCHOR, Operation, Submission, Task, stream,
     };
+    for (name, digest) in &manifest.files {
+        if let Some(id) = name.strip_prefix("cas/blobs/")
+            && id != digest.to_string()
+        {
+            return Err(bad("a CAS body does not match its name"));
+        }
+    }
+    if manifest.complete != manifest.omitted_binary_blobs.is_empty() {
+        return Err(bad("inconsistent completeness claim"));
+    }
+    let mut omitted = BTreeMap::new();
+    for blob in &manifest.omitted_binary_blobs {
+        if manifest
+            .files
+            .contains_key(&format!("cas/blobs/{}", blob.sha256))
+            || omitted.insert(blob.sha256, blob.size_bytes).is_some()
+        {
+            return Err(bad("duplicate or present omitted blob"));
+        }
+    }
+    if !omitted.is_empty() {
+        let mut unmatched = omitted.clone();
+        for (key, value) in rows.list(stream::FLIGHT) {
+            let flight = super::decode::<crate::cas::FlightRecord>(stream::FLIGHT, key, value)?;
+            for (role, blob) in flight.blobs {
+                if let Some(size) = omitted.get(&blob.body.sha256) {
+                    if *size != blob.body.size_bytes || role == "court" {
+                        return Err(bad("invalid omission for signed flight role or size"));
+                    }
+                    unmatched.remove(&blob.body.sha256);
+                }
+            }
+        }
+        if !unmatched.is_empty() {
+            return Err(bad("omission has no signed flight reference"));
+        }
+    }
+    let mut unused = omitted.clone();
+    for digest in rows.flights.checked()?.required() {
+        if omitted.contains_key(&digest) {
+            unused.remove(&digest);
+            continue;
+        }
+        if manifest.files.get(&format!("cas/blobs/{digest}")) != Some(&digest) {
+            return Err(bad("a referenced flight blob is missing or altered"));
+        }
+    }
+    if !unused.is_empty() {
+        return Err(bad("omission is not a required blob"));
+    }
     let require = |digest: Sha256Digest| {
         if manifest.files.get(&format!("{ARTIFACTS}/{digest}")) != Some(&digest) {
             return Err(bad("a referenced artifact is missing or altered"));
@@ -241,7 +376,8 @@ pub(crate) fn copy_out(
     ledger: &Path,
 ) -> Result<Manifest> {
     let manifest = verify(backup, trusted_root)?;
-    for path in [spine, artifacts, ledger] {
+    let cas = artifacts.with_file_name("cas");
+    for path in [spine, artifacts, ledger, &cas] {
         if path.exists() {
             return Err(Unmeasurable::at(path, "exists already"));
         }
@@ -251,11 +387,14 @@ pub(crate) fn copy_out(
         if backup.join(ARTIFACTS).is_dir() {
             copy_tree(&backup.join(ARTIFACTS), artifacts, &|_| true)?;
         }
+        if backup.join("cas").is_dir() {
+            copy_tree(&backup.join("cas"), &cas, &|_| true)?;
+        }
         write(ledger, &fs::read(backup.join(LEDGER))?)
     };
     copy().map_err(|e| Unmeasurable::at(backup, e))?;
     let mut copied = BTreeMap::new();
-    for (prefix, path) in [(SPINE, spine), (ARTIFACTS, artifacts)] {
+    for (prefix, path) in [(SPINE, spine), (ARTIFACTS, artifacts), ("cas", &cas)] {
         if path.exists() {
             for (name, digest) in digests(path, false)? {
                 copied.insert(format!("{prefix}/{name}"), digest);

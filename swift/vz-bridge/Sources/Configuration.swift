@@ -53,11 +53,25 @@ func makeConfiguration(_ spec: ivm_vz_spec) throws -> VZVirtualMachineConfigurat
     ]
     do {
         if let diskPath = spec.disk_path {
+            guard #available(macOS 12, *) else {
+                throw BridgeError(IVM_VZ_INVALID_CONFIGURATION, "disk caching requires macOS 12")
+            }
+            // Only writable images have guest writes to flush.
+            let sync: VZDiskImageSynchronizationMode = spec.disk_read_only ? .none : .full
             let disk = try VZDiskImageStorageDeviceAttachment(
-                url: fileURL(diskPath), readOnly: spec.disk_read_only)
+                url: fileURL(diskPath), readOnly: spec.disk_read_only,
+                cachingMode: .cached, synchronizationMode: sync)
+            guard disk.isReadOnly == spec.disk_read_only, disk.cachingMode == .cached,
+                disk.synchronizationMode == sync
+            else {
+                throw BridgeError(
+                    IVM_VZ_INVALID_CONFIGURATION, "disk access, cache or flush policy mismatch")
+            }
             configuration.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
         }
         try configuration.validate()
+    } catch let error as BridgeError {
+        throw error
     } catch {
         throw BridgeError(IVM_VZ_INVALID_CONFIGURATION, error)
     }

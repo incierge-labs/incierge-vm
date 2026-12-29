@@ -5,7 +5,6 @@ use ivm_attest::Attestor;
 use ivm_devices::{
     BlobStore, DoneGate, VirtioTap,
     gate::{Candidate, Purpose},
-    verifier::*,
 };
 use ivm_oracle::{
     Archive, Claim, Claims, Court, Patch, Program, Scenario, VerifierVm,
@@ -85,7 +84,14 @@ fn main() -> Result<()> {
     let required = r.bytes(PAGE_SIZE)?;
     let previous = r.bytes(MAX_CASE)?;
     let artifact = r.bytes(MAX_CASE)?;
+    let pins = r.bytes(32)?;
     r.finish()?;
+    if !pins.is_empty()
+        && (pins.len() != 32 || offset < 32 || artifact.len() < 32 || previous.len() < 32)
+    {
+        return Err("invalid workspace commitment".into());
+    }
+    let constraints = [required, pins].concat();
     if required.is_empty() || previous.is_empty() {
         return Err("missing frozen case".into());
     }
@@ -94,7 +100,7 @@ fn main() -> Result<()> {
     let purpose = Purpose {
         task: task.clone(),
         objective: store.put(objective.as_bytes(), MediaType::text())?,
-        constraints: store.put(required, MediaType::octets())?,
+        constraints: store.put(&constraints, MediaType::octets())?,
     };
     let gate = DoneGate::create_at(
         &dir.path().join("gate"),
@@ -138,33 +144,8 @@ fn main() -> Result<()> {
     }
     let patch = Patch(edits);
     let code = program.patched(&program.code()?, &patch)?;
-    let oracle = Oracle::freeze(vec![
-        Rule {
-            id: 1,
-            layer: Layer::Structure,
-            relation: None,
-            demand: Demand::Count(5),
-        },
-        Rule {
-            id: 2,
-            layer: Layer::Structure,
-            relation: None,
-            demand: Demand::Completed,
-        },
-        Rule {
-            id: 3,
-            layer: Layer::Structure,
-            relation: None,
-            demand: Demand::ExitCode(0),
-        },
-        Rule {
-            id: 4,
-            layer: Layer::Domain,
-            relation: None,
-            demand: Demand::SameAsBase,
-        },
-    ])?;
-    let court = Court {
+    let oracle = ivm_server::engine::frozen_oracle(!pins.is_empty());
+    let mut court = Court {
         program,
         oracle,
         regressions: archive.load()?,
@@ -189,6 +170,14 @@ fn main() -> Result<()> {
         trial_timeout: TIME,
         verifier_timeout: TIME,
     };
+    if !pins.is_empty() {
+        // Trial data starts with the observed workspace commitment. Check
+        // it independently of the implementation bytes and past failure.
+        court.scenarios.push(Scenario::Boundary {
+            input: query(0, 32),
+            expected: Outcome::completed(0, pins),
+        });
+    }
     let vm = Vm::new()?;
     let mut cpu = Vcpu::new(&vm, CODE, 0)?;
     let mut stage = Stage {

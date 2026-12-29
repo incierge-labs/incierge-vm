@@ -18,7 +18,8 @@ shift || true
 SEED=18
 JOBS=3
 export CARGO_BUILD_JOBS="$JOBS"
-unset CARGO_TARGET_DIR
+export CARGO_TARGET_DIR="$ROOT/fuzz/target"
+export CARGO_BUILD_TARGET_DIR="$CARGO_TARGET_DIR"
 REPORT="${FUZZ_REPORT:-$ROOT/state/fuzz_report.json}"
 # Cargo may have to bring a lock file up to date with the manifests, and these are source, too.
 # If this does not succeed, the build does it, and the report says that the source has changed.
@@ -94,7 +95,6 @@ if ! cargo +nightly miri setup >"$LOGS/setup" 2>&1; then
   cat "$LOGS/setup" >&2
 fi
 miri properties cargo +nightly miri test --no-default-features --test miri
-export CARGO_TARGET_DIR="$ROOT/fuzz/target"
 # The one left out reads two payloads of 1 MiB from JSON, which takes Miri too long.
 miri ivm-proto cargo +nightly miri test --manifest-path ../Cargo.toml -p ivm-proto --lib -- \
   bus:: intent:: wire:: blob:: tap:: --skip deserialized_payloads_are_as_long_as_decoded_ones

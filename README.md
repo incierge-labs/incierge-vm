@@ -12,18 +12,44 @@ Canonical specifications:
 - **Supported Hardware & OS**: **Apple Silicon (ARM64) macOS 14.0+ only** (`sysctl -n kern.hv_support` must return `1`). Intel (`x86_64`) Macs, Linux hosts, and Windows hosts are **not supported** by this `Hypervisor.framework` / `Virtualization.framework` substrate.
 - **Required Toolchain**:
   - Xcode Command Line Tools (`xcode-select --install`, provides `codesign` and the Swift bridge compiler)
-  - Rust `1.89+` with the freestanding ARM64 target: `rustup target add aarch64-unknown-none`
+  - Python 3.10 or newer as `python3` for the verification and evidence scripts
+  - Rust `1.89+` with ARM64 guest targets `rustup target add aarch64-unknown-none aarch64-unknown-linux-musl`
   - Nightly Rust toolchain with `cargo-fuzz`, `llvm-tools-preview`, and `miri` (for `scripts/fuzz.sh`)
+  - Tier-1 formal tools when running `--freeze` or on `Apple M5 Max`: `kani-verifier` (`cargo kani`), `cargo-mutants`, and Java + `tla2tools.jar` (`IVM_TLA2TOOLS_JAR`, default `~/.local/share/tla2tools.jar`)
+- **Foreground QoS** is required for timing checks. Run the gate from a foreground shell. Do not wrap it in `taskpolicy -b` (Darwin-BG), which can delay timer wakeups beyond the test deadlines.
 - **External API / Cloud Cost**: **Zero external API charges** for `verify_gate.sh`, `bench.sh`, `compare.sh`, and `fuzz.sh` (all comparative trials run the deterministic local `ivm_guest_core::agent` binary against local loopback MCP/A2A test servers; no external LLM API keys are needed unless re-running `scripts/cvp_audit.py`).
 - **Typical First-Run Duration (Apple M1)**:
   - `bash scripts/fetch_linux.sh`: ~15–30 seconds (downloads and verifies the pinned ARM64 `vmlinux-6.1.155` image used by Linux guest tests)
   - `bash scripts/verify_gate.sh`: ~18–25 minutes (builds freestanding guest kernels, signs Hypervisor test binaries with `entitlements.plist`, executes 1,700+ hardware/unit/endurance/fault tests, and verifies fuzz/Miri/audit evidence)
 
 ```sh
-rustup target add aarch64-unknown-none
+rustup target add aarch64-unknown-none aarch64-unknown-linux-musl
 bash scripts/fetch_linux.sh
 bash scripts/verify_gate.sh
 ```
+
+## Flight recorder and recovery
+
+Keep the control socket path under 96 UTF-8 bytes. The socket can live in a short private directory even when the state directory is deep.
+
+The control plane writes scrubbed bodies to `cas/blobs/<sha256>` and references them from signed Spine records. Use `ivm --schema` for request and result types.
+
+- `flight.list` accepts an optional `task` filter. The task owner, current assignee and operator can read the recorded prompt, tree, intermediate diffs, submitted source and Court results after `vm.destroy`.
+- `cas.get` takes a `sha256` from a permitted record and returns verified bytes. Tree entries map relative names to modes, kinds and content digests. Each blob reference includes its media type, byte count and redaction flag.
+- `vm.snapshot` takes a `vm` and returns a snapshot ID. The Submit, Verify and Commit operations of `intent.call` produce the corresponding submission, verification and completion records.
+- `cas.status` reports distinct payload bytes, pinned and reclaimable bytes, foreign entry counts and SQLite replay time. Set `cas_max_bytes` in the daemon configuration to override the 4 GiB default. The quota counts distinct CAS payload bytes. The signed log and original execution artifacts occupy additional space.
+- Operator-only `cas.gc` reclaims scratch and expired flight bodies. The daemon setting `flight_retention_ms` defaults to seven days (604800000 ms). Reclamation requires a final task, ended executions and released VMs. Submissions, sealed experience and receipt evidence stay pinned. A shared body stays pinned while any owner needs it.
+- Before removing expired bodies, GC signs a `flight_pruning` row listing their digests. Flight metadata stays in the log. A later reference to the same digest is independent of that pruning decision. Automatic quota collection only removes unreferenced bodies in least-recently-used order. If pins fill the quota, run `cas.gc` or increase capacity.
+
+The recorder limits a workspace capture to 64 MiB of file contents and link targets. Unreadable files and directories are withheld and prevent approval of incomplete submissions. If a workspace cannot be captured, command output and the exit status can still be recorded. Teardown requires a signed `before_destroy` record, which can carry an unmeasurable result and reason when storage or capture fails.
+
+Unified diffs have a 50 ms computation budget, 256 KiB and 4,000 lines per input file, and a 1 MiB total output limit. The `diff_omitted` field records the reason and exact tree digests when a limit is reached or the prior tree changes during capture. Each tree lists the individual file digests.
+
+The recorder masks configured credentials, common labelled tokens and local home paths. Arbitrary unlabelled or encoded personal data can still be present.
+
+Keep the control directory and its backups private. The separate `artifacts/` store retains the original submission and Court inputs so a receipt can be checked against the exact bytes judged. When redaction changes a submission, use the flight record's `blobs.source.sha256` to retrieve the scrubbed copy. Its digest will differ from the original artifact digest.
+
+On startup the daemon rebuilds a missing SQLite index from verified Cold history with a 60-second replay budget. Checkpoint files now use version 3. Restore requires an identical guest-visible CPU feature baseline and refuses older headers that lack this information.
 
 ## Architecture Levels (Top-Down Excavation: Lv.1 -> Lv.5)
 
@@ -52,7 +78,7 @@ incierge-vm/
 │   ├── ivm-supervisor/    # Host supervisor: controller, workers and verifiers as sibling VMs, rollback
 │   ├── ivm-assurance/     # Endurance, registered faults, random transitions, traceability of requirements
 │   ├── ivm-compare/       # Four systems for agents under the same supervisor, tasks and faults (section 6)
-│   ├── ivm-linux-init/    # The only process of the Linux guests that ivm-vmm is tested with
+│   ├── ivm-linux-init/    # Small syscall probe for Linux timing, serial and lifecycle tests
 │   └── ivm-bench/         # Benchmarks and negative controls of the whole stack
 ├── fuzz/                  # Fuzz targets with models to compare with, also executed by Miri
 └── swift/
@@ -106,6 +132,8 @@ codesign --sign - --entitlements entitlements.plist --force target/release/ivm
 `vm.exec` runs commands that are built into the kernel: `echo`, `env`, `write PATH DATA`, `cat PATH`, `rm PATH`, `keep TEXT` and `recall` (state in RAM), `generation` and `random` (what the host has told this copy of the machine, and random numbers that no other copy gets), `ticks COUNT MICROSECONDS` (timer interrupts), `call TOOL REQUEST` (a tool of the host, subject to the grant), `emit KIND TEXT` (an event for the tap), `peek TARGET`, `poke TARGET VALUE` and `spin`. The targets are a fixed set of words that the kernel does not depend on, for testing the host: `scratch`, `misaligned`, `code`, `mailbox`, `unmapped`, `tap.magic`, `tap.count` and `tap.head`. Commands cannot name an address, so they cannot overwrite the kernel's stack or data. The daemon has no tools of its own; programs that embed `VmmBackend` pass them as `HostTool`s. `ivm serve` runs host processes in directories instead.
 
 ## Linux Guests
+
+[Run the System C developer guest](docs/LINUX_DEVELOPER_GUEST.md) with `ivm serve-linux` for Git, Python, pytest, Rust and Cargo workflows, persistent suspension and agent handoff.
 
 `ivm-vmm` also boots unmodified ARM64 Linux kernels (`LinuxGuest`), with a device tree and an initramfs, an emulated GICv2, serial port and clock, and without QEMU. [`docs/M13.md`](docs/M13.md) describes how, together with interrupts, accounting, rewinding, and what a machine is told before it runs again after it was copied. The tests download a kernel with `scripts/fetch_linux.sh`.
 

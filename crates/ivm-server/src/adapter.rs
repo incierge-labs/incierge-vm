@@ -202,6 +202,10 @@ pub struct RemoteAgentConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct HostConfig {
+    pub cas_max_bytes: Option<u64>,
+    /// Aggregate guest RAM available to resident serve-linux workers.
+    pub max_total_ram_bytes: Option<u64>,
+    pub flight_retention_ms: Option<u64>,
     /// Judges artifacts.
     pub verifier: Option<VerifierConfig>,
     pub court: Option<crate::engine::CourtPolicy>,
@@ -242,7 +246,19 @@ impl HostConfig {
         } else {
             None
         };
+        let recording_secrets = self
+            .tool_servers
+            .iter()
+            .flat_map(|s| s.env_files.values())
+            .chain(self.agents.iter().filter_map(|a| a.token_file.as_ref()))
+            .map(|p| read_secret(p))
+            .collect::<Refusable<_>>()?;
         Ok(Config {
+            flight_retention_ms: self
+                .flight_retention_ms
+                .unwrap_or(crate::cas::DEFAULT_FLIGHT_RETENTION_MS),
+            cas_max_bytes: self.cas_max_bytes.unwrap_or(crate::cas::DEFAULT_MAX_BYTES),
+            recording_secrets,
             court,
             capabilities,
             verifier,

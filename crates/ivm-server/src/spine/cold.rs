@@ -833,6 +833,75 @@ fn replacement_signed_only_by_the_new_key_has_no_authority() {
 }
 
 #[test]
+fn carried_flights_survive_sequence_zero_and_republished_digests() {
+    use crate::cas::{Batch, Cas, FlightRecord, Pruning};
+    use crate::engine::model::stream;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spine");
+    let cas = Cas::open(dir.path().join("cas"), 4096, vec![]).unwrap();
+    let mut batch = Batch::default();
+    cas.capture(&mut batch, "stdout", b"kept");
+    let digest = batch.refs["stdout"].body.sha256;
+    let append = |spine: &super::Spine| {
+        spine.transact(|tx| {
+            cas.publish(tx,&batch)?;
+            let (sequence,n) = tx.next_position();
+            let row = serde_json::json!({"sequence":sequence,"at_unix_ms":0,"task":"t","epoch":1,
+                "event":"vm.exec","state":"failed","blobs":batch.refs});
+            tx.put(stream::FLIGHT,&format!("{sequence:020}/{n:020}"),&row)?;
+            Ok::<_,ActionableRefusal>(sequence)
+        }).unwrap()
+    };
+    use ivm_proto::ActionableRefusal;
+    let spine = super::Spine::create(&path).unwrap();
+    let first = append(&spine);
+    spine
+        .transact(|tx| {
+            let sequence = tx.next_position().0;
+            tx.put(
+                stream::PRUNING,
+                &format!("{sequence:020}"),
+                &Pruning {
+                    sequence,
+                    at_unix_ms: 0,
+                    digests: vec![digest],
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(spine.transact(|tx| cas.gc(tx)).unwrap().removed, [digest]);
+    let second = append(&spine);
+    assert!(second > first);
+    drop(spine);
+    fs::remove_file(path.join("hot.sqlite")).unwrap();
+    reroot_with_new_keys(&path, read_rows(&path).unwrap().carry()).unwrap();
+    let restored = super::Spine::open(&path).unwrap();
+    assert_eq!(restored.head().seq, 0);
+    assert!(
+        restored
+            .transact(|tx| cas.gc(tx))
+            .unwrap()
+            .removed
+            .is_empty()
+    );
+    assert_eq!(cas.get(digest).unwrap(), b"kept");
+    assert!(append(&restored) > second);
+    drop(restored);
+    let reopened = super::Spine::open(&path).unwrap();
+    assert_eq!(
+        reopened.list::<FlightRecord>(stream::FLIGHT).unwrap().len(),
+        3
+    );
+    assert!(
+        reopened
+            .transact(|tx| cas.gc(tx))
+            .unwrap()
+            .removed
+            .is_empty()
+    );
+}
+
+#[test]
 fn reroot_with_new_keys_preserves_state_under_fresh_root() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spine");

@@ -590,7 +590,7 @@ fn connected_with_plug(media: MediaPolicy) -> (Machine, u32, thread::JoinHandle<
     });
     let mut m = Machine::bare(VmRole::Management);
     let destination = Destination {
-        address,
+        address: address.into(),
         cost_micro_usd: 60,
         media,
     };
@@ -1089,7 +1089,7 @@ fn inbound_secrets_are_redacted_even_with_one_byte_reads() {
         BTreeMap::from([(
             "peer".into(),
             Destination {
-                address,
+                address: address.into(),
                 cost_micro_usd: 1,
                 media: MediaPolicy::default(),
             },
@@ -1544,7 +1544,7 @@ fn a_branch_calls_no_irreversible_tool_unless_somebody_holds_it() {
 fn with_peer(address: std::net::SocketAddr) -> Machine {
     let mut m = Machine::bare(VmRole::Management);
     let destination = Destination {
-        address,
+        address: address.into(),
         cost_micro_usd: 1,
         media: MediaPolicy::default(),
     };
@@ -2381,4 +2381,77 @@ fn failed_reply_write_reports_invalid_and_preserves_the_completed_call() {
     reply.result.unwrap();
     assert_eq!(ipc.receive().as_deref(), Some(&b"once"[..]));
     assert_eq!(ipc.receive(), None);
+}
+
+#[test]
+fn dns_ttl_rotates_real_connections_and_charges_once_each() {
+    use crate::io::EndpointAddress;
+    use std::sync::{Arc, atomic::AtomicUsize};
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = first.local_addr().unwrap().port();
+    let second = TcpListener::bind(("::1", port)).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut m = Machine::bare(VmRole::Management);
+    let destination = Destination {
+        address: EndpointAddress::Dns {
+            host: "peer.example".into(),
+            port,
+            ttl: Duration::from_millis(300),
+            allow_local: true,
+        },
+        cost_micro_usd: 1,
+        media: MediaPolicy::default(),
+    };
+    let n = calls.clone();
+    let network = Network::new(
+        m.ledger.clone(),
+        "vm",
+        [("peer".into(), destination)].into(),
+        Vec::new(),
+        m.shelf.clone(),
+    )
+    .with_resolver(move |name| {
+        assert_eq!(name, "peer.example");
+        let ip = match n.fetch_add(1, Ordering::Relaxed) {
+            0 => "127.0.0.1",
+            _ => "::1",
+        };
+        Ok(vec![ip.parse().unwrap()])
+    })
+    .polling();
+    m.bus.insert(network).unwrap();
+    m.attach(Device::Network).unwrap();
+    let connect = Writer::new().text("peer").finish();
+    for (i, listener) in [&first, &first, &second].into_iter().enumerate() {
+        if i == 2 {
+            thread::sleep(Duration::from_millis(310));
+        }
+        listener.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        let id = loop {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            match m.call(Function::NetworkConnect, &connect) {
+                Ok(id) => break id,
+                Err(e) => assert_eq!(e.refusal_code, RefusalCode::InProgress),
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        let (mut peer, _) = listener.accept().unwrap();
+        let expected = b'x' + i as u8;
+        peer.write_all(&[expected]).unwrap();
+        let read = Writer::new().raw(&id).u32(1).finish();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            match m.call(Function::NetworkReceive, &read) {
+                Ok(bytes) => {
+                    assert_eq!(bytes, [expected]);
+                    break;
+                }
+                Err(e) => assert_eq!(e.refusal_code, RefusalCode::InProgress),
+            }
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), if i == 2 { 2 } else { 1 });
+        assert_eq!(m.ledger.status("vm").unwrap().spent_micro_usd, i as u64 + 1);
+        m.call(Function::NetworkClose, &id).unwrap();
+    }
 }

@@ -25,6 +25,7 @@ pub mod pid1;
 pub mod process;
 pub mod protocol;
 pub mod supervisor;
+pub mod workspace;
 
 pub use client::Client;
 pub use frame::FrameError;

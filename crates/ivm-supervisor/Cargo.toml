@@ -26,5 +26,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+libc.workspace = true
 ivm-guest-kernel = { path = "../ivm-guest-kernel" }
 tempfile.workspace = true

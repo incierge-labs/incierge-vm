@@ -60,14 +60,23 @@ impl Service {
         layout: Layout,
         config: Config,
     ) -> Refusable<Self> {
-        Ok(Self {
-            engine: Engine::open(layout, Arc::from(backend), ledger, config)?,
+        Ok(Self::from_engine(Engine::open(
+            layout,
+            Arc::from(backend),
+            ledger,
+            config,
+        )?))
+    }
+
+    pub(crate) fn from_engine(engine: Arc<Engine>) -> Self {
+        Self {
+            engine,
             adapters: adapters(),
             upgrade: OnceLock::new(),
             upgrade_thread: OnceLock::new(),
             admission: std::sync::RwLock::new(()),
             jobs: None,
-        })
+        }
     }
 
     /// Run jobs as well, unless the kill switch is engaged. Their grant belongs to
@@ -174,6 +183,22 @@ impl Service {
             return self.dispatch_vm(&caller, method, params);
         }
         match method {
+            "flight.list" => {
+                let p: rpc::FlightParams = parse(params)?;
+                encode(engine.flights(&caller, p.task.as_ref())?)
+            }
+            "cas.get" => {
+                let p: rpc::BlobParams = parse(params)?;
+                encode(engine.cas_get(&caller, p.sha256)?)
+            }
+            "cas.status" => {
+                parse::<rpc::NoParams>(params)?;
+                encode(engine.cas_status()?)
+            }
+            "cas.gc" => {
+                parse::<rpc::NoParams>(params)?;
+                encode(engine.cas_gc(&caller)?)
+            }
             "wag.settle" => {
                 let p: rpc::SettleParams = parse(params)?;
                 encode(engine.settle(&caller, &p.jti)?)
@@ -201,15 +226,23 @@ impl Service {
             "task.register" => encode(engine.register_task(&caller, parse(params)?)?),
             "task.get" => {
                 let p: rpc::TaskParams = parse(params)?;
-                encode(engine.read_task(&caller, &p.task)?)
+                encode(rpc::TaskView {
+                    task: engine.read_task(&caller, &p.task)?,
+                    reuse: engine.reuse_list(&caller, Some(&p.task))?,
+                })
+            }
+            "task.handoff" => encode(engine.handoff(&caller, parse(params)?)?),
+            "reuse.list" => {
+                let p: rpc::FlightParams = parse(params)?;
+                encode(engine.reuse_list(&caller, p.task.as_ref())?)
             }
             "task.list" => {
                 parse::<rpc::NoParams>(params)?;
                 encode(engine.tasks(&caller)?)
             }
             "task.claim" => {
-                parse::<rpc::NoParams>(params)?;
-                encode(engine.claim_task(&caller)?)
+                let p: rpc::ClaimParams = parse(params)?;
+                encode(engine.claim_with_mode(&caller, p.task.as_ref(), p.reuse_mode)?)
             }
             "task.update" => {
                 let p: rpc::UpdateTaskParams = parse(params)?;
@@ -391,13 +424,17 @@ impl Service {
                     grant_jti: p.grant_jti,
                 };
                 let created = engine
-                    .fork_vm(caller, &request)
+                    .fork_at(caller, &request, p.snapshot.as_ref())
                     .map_err(|e| explained(e, &request.parent, None, Some(&request.grant_jti)))?;
                 encode(VmCreated {
                     vm: request.child,
                     snapshot: created.snapshot,
                     identity: created.identity,
                 })
+            }
+            "vm.snapshot" => {
+                let p: rpc::VmParams = parse(params)?;
+                encode(engine.snapshot(caller, &p.vm)?)
             }
             "vm.exec" => {
                 let req: ExecRequest = parse(params)?;
@@ -546,6 +583,26 @@ fn response(id: Value, result: Result<Value, RpcError>) -> Value {
     }
 }
 
+/// Check the spelling supplied to AF_UNIX, which can point through a short
+/// directory symlink. Darwin's sun_path has 104 bytes including the terminator.
+pub(crate) fn check_socket_path(path: &Path) -> io::Result<()> {
+    if path
+        .to_str()
+        .is_some_and(|s| !s.is_empty() && s.len() < 96 && !s.contains('\0'))
+    {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "use a control socket path of 1–95 UTF-8 bytes without NUL, separate from a long state path",
+    ))
+}
+
+pub(crate) fn connect_socket(path: &Path) -> io::Result<UnixStream> {
+    check_socket_path(path)?;
+    UnixStream::connect(path)
+}
+
 /// A bound, not yet serving daemon.
 pub struct Server {
     listener: UnixListener,
@@ -555,10 +612,11 @@ pub struct Server {
 }
 
 impl Server {
-    /// Bind to `path`, accessible to the current user only. A socket left by a
+    /// Bind to `path` (1–95 UTF-8 bytes), accessible to the current user only. A socket left by a
     /// dead daemon is replaced; a live one, or any other file, is an error.
     pub fn bind(path: impl Into<PathBuf>, service: Service) -> io::Result<Self> {
         let path = path.into();
+        check_socket_path(&path)?;
         remove_stale_socket(&path)?;
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, Permissions::from_mode(0o600))?;
@@ -654,7 +712,7 @@ impl Stopper {
     /// woken.
     pub fn stop(&self) -> bool {
         self.stopping.store(true, Ordering::SeqCst);
-        UnixStream::connect(&self.path).is_ok()
+        connect_socket(&self.path).is_ok()
     }
 }
 
@@ -697,7 +755,7 @@ impl Drop for RunningServer {
     }
 }
 
-fn remove_stale_socket(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_stale_socket(path: &Path) -> io::Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         other => other?,
@@ -709,7 +767,7 @@ fn remove_stale_socket(path: &Path) -> io::Result<()> {
     if !meta.file_type().is_socket() {
         return in_use("exists and is not a socket");
     }
-    match UnixStream::connect(path) {
+    match connect_socket(path) {
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path),
         Err(e) => Err(e),
         Ok(_) => in_use("another daemon is listening"),

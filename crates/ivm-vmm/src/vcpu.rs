@@ -319,6 +319,10 @@ impl RunLimit {
 pub struct Vcpu<'vm, B: HypervisorBackend = Hvf> {
     vm: &'vm Vm<B>,
     hv: B::Vcpu,
+    pub(crate) features: crate::CpuFeatures,
+    /// Restored time remains frozen through host work, cancellation and later
+    /// checkpoints until an entry is actually attempted.
+    pub(crate) pending_counter: Option<u64>,
     shared: Arc<Shared>,
     /// Of the machine that is on the hardware now.
     pub(crate) machine: Machine,
@@ -344,7 +348,8 @@ impl<'vm, B: HypervisorBackend> Vcpu<'vm, B> {
     /// zeroed.
     pub fn new(vm: &'vm Vm<B>, entry: u64, stack_top: u64) -> Result<Self> {
         vm.check_sound()?;
-        let hv = vm.backend().create_vcpu()?;
+        let mut hv = vm.backend().create_vcpu()?;
+        let features = hv.configure_features()?;
         let mut vcpu = Self {
             vm,
             shared: Arc::new(Shared {
@@ -357,6 +362,8 @@ impl<'vm, B: HypervisorBackend> Vcpu<'vm, B> {
                 wake: Condvar::new(),
             }),
             hv,
+            features,
+            pending_counter: None,
             machine: Machine::new(BranchIdentity::root(VmId::mint())),
         };
 
@@ -504,8 +511,16 @@ impl<'vm, B: HypervisorBackend> Vcpu<'vm, B> {
         Ok(usage)
     }
 
+    /// Feature registers as read back after configuring the vCPU.
+    pub fn features(&self) -> &crate::CpuFeatures {
+        &self.features
+    }
+
     /// The guest's virtual counter.
     pub(crate) fn counter(&self) -> Result<u64> {
+        if let Some(counter) = self.pending_counter {
+            return Ok(counter);
+        }
         Ok(B::Vcpu::host_ticks().wrapping_sub(self.hv.counter_offset()?))
     }
 
@@ -575,6 +590,12 @@ impl<'vm, B: HypervisorBackend> Vcpu<'vm, B> {
                 return Ok(Some(exit));
             }
             self.announce()?;
+            // The timer line depends on the restored counter offset. Keep the
+            // saved value pending if any pre-entry check below fails.
+            if let Some(counter) = self.pending_counter {
+                self.hv
+                    .set_counter_offset(B::Vcpu::host_ticks().wrapping_sub(counter))?;
+            }
             self.update_timer()?;
             let before = self.hv.run_ticks()?;
             // Both, whatever they are: the vCPU may have been that of another machine.
@@ -592,6 +613,7 @@ impl<'vm, B: HypervisorBackend> Vcpu<'vm, B> {
             }
             let exit = self.hv.enter();
             if exit.is_ok() {
+                self.pending_counter = None;
                 self.machine.started = true;
                 self.machine.ran = true;
             }

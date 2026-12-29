@@ -94,6 +94,7 @@ pub struct Bridge {
 impl Bridge {
     /// `agent` is a name and the token that its registration has returned.
     /// Without `execution`, only news about delegated work is accepted.
+    /// The same path limit as [`Client::connect`] applies on every reconnect.
     pub fn connect(
         socket: impl AsRef<Path>,
         protocol: &str,
