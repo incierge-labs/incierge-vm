@@ -1,9 +1,9 @@
 {
   "tool": "codex",
   "version": "codex-cli 0.180.0",
-  "created_unix": 1798574614,
-  "seconds": 914,
-  "source_sha256": "6740c6b69e5bf4257c7af8df15d24f8fe463fb232d5dd6f78f8f5a391d112e67",
+  "created_unix": 1798640069,
+  "seconds": 817,
+  "source_sha256": "b930993d239a4cc492d6a1eeb2afe0732f0e7e2e3126ed5a0f68517042324cfb",
   "answer": {
     "verdict": "REJECT",
     "areas_read": [
@@ -180,7 +180,9 @@
       "crates/ivm-guest-init/src/process.rs",
       "crates/ivm-guest-init/src/protocol.rs",
       "crates/ivm-guest-init/src/supervisor.rs",
+      "crates/ivm-guest-init/src/vendor.rs",
       "crates/ivm-guest-init/src/workspace.rs",
+      "crates/ivm-guest-init/src/workspace/delta.rs",
       "crates/ivm-guest-user/Cargo.lock",
       "crates/ivm-guest-user/Cargo.toml",
       "crates/ivm-guest-user/build.rs",
@@ -257,58 +259,10 @@
       "crates/ivm-supervisor/src/supervisor.rs",
       "crates/ivm-supervisor/src/task.rs",
       "crates/ivm-supervisor/src/work.rs",
-      "crates/ivm-server/Cargo.toml",
-      "crates/ivm-server/build.rs",
-      "crates/ivm-server/src/adapter.rs",
-      "crates/ivm-server/src/adapter/a2a.rs",
-      "crates/ivm-server/src/adapter/mcp.rs",
-      "crates/ivm-server/src/adapter/transport.rs",
-      "crates/ivm-server/src/artifacts.rs",
-      "crates/ivm-server/src/bridge.rs",
-      "crates/ivm-server/src/capability.rs",
-      "crates/ivm-server/src/cas.rs",
-      "crates/ivm-server/src/cas/index.rs",
-      "crates/ivm-server/src/cas/scrub.rs",
-      "crates/ivm-server/src/client.rs",
-      "crates/ivm-server/src/court_worker.rs",
-      "crates/ivm-server/src/dir_backend.rs",
-      "crates/ivm-server/src/engine.rs",
-      "crates/ivm-server/src/engine/court.rs",
-      "crates/ivm-server/src/engine/effects.rs",
-      "crates/ivm-server/src/engine/experience.rs",
-      "crates/ivm-server/src/engine/handoff.rs",
-      "crates/ivm-server/src/engine/intents.rs",
-      "crates/ivm-server/src/engine/model.rs",
-      "crates/ivm-server/src/engine/recorder.rs",
-      "crates/ivm-server/src/engine/recovery.rs",
-      "crates/ivm-server/src/engine/recovery/publication.rs",
-      "crates/ivm-server/src/engine/reuse.rs",
-      "crates/ivm-server/src/engine/tasks.rs",
-      "crates/ivm-server/src/engine/views.rs",
-      "crates/ivm-server/src/engine/vms.rs",
-      "crates/ivm-server/src/jobs.rs",
-      "crates/ivm-server/src/lib.rs",
-      "crates/ivm-server/src/lifecycle.rs",
-      "crates/ivm-server/src/lifecycle/environment.rs",
-      "crates/ivm-server/src/lifecycle/export.rs",
-      "crates/ivm-server/src/linux_backend.rs",
-      "crates/ivm-server/src/linux_backend/recovery.rs",
-      "crates/ivm-server/src/linux_backend/serial.rs",
-      "crates/ivm-server/src/main.rs",
-      "crates/ivm-server/src/peer.rs",
-      "crates/ivm-server/src/process.rs",
-      "crates/ivm-server/src/rpc.rs",
-      "crates/ivm-server/src/server.rs",
-      "crates/ivm-server/src/spine.rs",
-      "crates/ivm-server/src/spine/backup.rs",
-      "crates/ivm-server/src/spine/cold.rs",
-      "crates/ivm-server/src/spine/hot.rs",
-      "crates/ivm-server/src/spine/tests.rs",
-      "crates/ivm-server/src/state.rs",
-      "crates/ivm-server/src/upgrade.rs",
-      "crates/ivm-server/src/vmm_backend.rs",
       "crates/ivm-assurance/Cargo.toml",
       "crates/ivm-assurance/src/catalog.rs",
+      "crates/ivm-assurance/src/dst.rs",
+      "crates/ivm-assurance/src/dst/host.rs",
       "crates/ivm-assurance/src/endurance.rs",
       "crates/ivm-assurance/src/harness.rs",
       "crates/ivm-assurance/src/lib.rs",
@@ -323,6 +277,7 @@
       "crates/ivm-bench/src/lib.rs",
       "crates/ivm-bench/src/main.rs",
       "crates/ivm-bench/src/report.rs",
+      "crates/ivm-compare/Cargo.toml",
       "crates/ivm-compare/src/boundary.rs",
       "crates/ivm-compare/src/compat.rs",
       "crates/ivm-compare/src/lib.rs",
@@ -372,393 +327,556 @@
       "fuzz/src/wag_ledger.rs",
       "fuzz/tests/inputs.rs",
       "fuzz/tests/miri.rs",
-      "crates/ivm-compare/Cargo.toml"
+      "crates/ivm-server/Cargo.toml",
+      "crates/ivm-server/build.rs",
+      "crates/ivm-server/src/adapter.rs",
+      "crates/ivm-server/src/adapter/a2a.rs",
+      "crates/ivm-server/src/adapter/mcp.rs",
+      "crates/ivm-server/src/adapter/transport.rs",
+      "crates/ivm-server/src/artifacts.rs",
+      "crates/ivm-server/src/bridge.rs",
+      "crates/ivm-server/src/capability.rs",
+      "crates/ivm-server/src/cas.rs",
+      "crates/ivm-server/src/cas/index.rs",
+      "crates/ivm-server/src/cas/scrub.rs",
+      "crates/ivm-server/src/client.rs",
+      "crates/ivm-server/src/court_worker.rs",
+      "crates/ivm-server/src/dir_backend.rs",
+      "crates/ivm-server/src/egress_proxy.rs",
+      "crates/ivm-server/src/egress_proxy/tests.rs",
+      "crates/ivm-server/src/engine.rs",
+      "crates/ivm-server/src/engine/court.rs",
+      "crates/ivm-server/src/engine/effects.rs",
+      "crates/ivm-server/src/engine/experience.rs",
+      "crates/ivm-server/src/engine/handoff.rs",
+      "crates/ivm-server/src/engine/intents.rs",
+      "crates/ivm-server/src/engine/model.rs",
+      "crates/ivm-server/src/engine/patch.rs",
+      "crates/ivm-server/src/engine/patch/files.rs",
+      "crates/ivm-server/src/engine/patch/syntax.rs",
+      "crates/ivm-server/src/engine/patch/text.rs",
+      "crates/ivm-server/src/engine/recorder.rs",
+      "crates/ivm-server/src/engine/recovery.rs",
+      "crates/ivm-server/src/engine/recovery/publication.rs",
+      "crates/ivm-server/src/engine/reuse.rs",
+      "crates/ivm-server/src/engine/tasks.rs",
+      "crates/ivm-server/src/engine/views.rs",
+      "crates/ivm-server/src/engine/vms.rs",
+      "crates/ivm-server/src/jobs.rs",
+      "crates/ivm-server/src/lib.rs",
+      "crates/ivm-server/src/lifecycle.rs",
+      "crates/ivm-server/src/lifecycle/environment.rs",
+      "crates/ivm-server/src/lifecycle/export.rs",
+      "crates/ivm-server/src/linux_backend.rs",
+      "crates/ivm-server/src/linux_backend/recovery.rs",
+      "crates/ivm-server/src/linux_backend/serial.rs",
+      "crates/ivm-server/src/linux_backend/sync.rs",
+      "crates/ivm-server/src/main.rs",
+      "crates/ivm-server/src/peer.rs",
+      "crates/ivm-server/src/process.rs",
+      "crates/ivm-server/src/rpc.rs",
+      "crates/ivm-server/src/server.rs",
+      "crates/ivm-server/src/spine.rs",
+      "crates/ivm-server/src/spine/backup.rs",
+      "crates/ivm-server/src/spine/cold.rs",
+      "crates/ivm-server/src/spine/epoch.rs",
+      "crates/ivm-server/src/spine/hot.rs",
+      "crates/ivm-server/src/spine/tests.rs",
+      "crates/ivm-server/src/state.rs",
+      "crates/ivm-server/src/state/history.rs",
+      "crates/ivm-server/src/upgrade.rs",
+      "crates/ivm-server/src/vmm_backend.rs"
     ],
     "findings": [
       {
         "severity": "P1",
-        "file": "crates/ivm-proto/src/ledger.rs",
-        "line": 590,
-        "defect": "The empty-record batch returns successful already-settled receipts without synchronizing the ledger. Replay can observe a complete settlement record left in the filesystem cache by an interrupted writer, so a successful retry does not establish durability.",
-        "trigger": "A writer terminates after writing a complete settlement line at line 720 but before its sync completes. Another process retries settlement as the only operation in its batch and receives already_settled=true. A subsequent power loss before writeback can remove that acknowledged settlement and restore the grant to unsettled state."
+        "file": "swift/vz-bridge/Sources/Configuration.swift",
+        "line": 102,
+        "defect": "Identity loading uses synchronous Data(contentsOf:) without checking that the existing identity path names a regular file. Opening a FIFO can block machine creation indefinitely.",
+        "trigger": "On macOS 14 or later, call VzMachine::with_identity with an otherwise valid configuration and an existing FIFO as the identity path, with no writer connected."
       },
       {
         "severity": "P2",
-        "file": "swift/vz-bridge/Sources/Configuration.swift",
-        "line": 102,
-        "defect": "Identity loading uses a synchronous whole-file read without first establishing that the existing path is a regular file. A named pipe can block machine creation indefinitely instead of producing an invalid-configuration error.",
-        "trigger": "On macOS 14 or later, supply an existing FIFO with no writer as identity_path to an otherwise valid machine creation request. The existence check succeeds and the identity read waits for a writer. The Rust caller passes the path through without checking its file type."
+        "file": "crates/ivm-proto/src/types.rs",
+        "line": 274,
+        "defect": "Skipping dependency_source independently of the following strip_git_future_history field breaks VmSpec round trips with positional Serde encodings. The boolean occupies the position where deserialization expects an optional path.",
+        "trigger": "Serialize a VmSpec with dependency_source set to None and strip_git_future_history set to true using rmp_serde::to_vec, then deserialize those bytes as VmSpec with rmp_serde::from_slice. Deserialization fails on the sixth field."
       },
       {
         "severity": "P0",
         "file": "crates/ivm-vmm/src/machine.rs",
-        "line": 358,
-        "defect": "Moving a machine clears ran and substitutes a temporary checkpoint identity. Resuming the original execution leaves ran false, so an immediate reassignment omits the previously run execution from the lineage. That execution can subsequently be selected again.",
-        "trigger": "Run execution E, take checkpoint_to_move, restore it and succeed as E in its saved epoch. Before entering the guest again, succeed as E2 in that epoch. Run E2 and then succeed as E again. The final call accepts E."
-      },
-      {
-        "severity": "P0",
-        "file": "crates/ivm-devices/src/gate/devices.rs",
-        "line": 507,
-        "defect": "When a submission targets a separate gate for the same task, the bus and submission gate validate their states at different times. The submission can be journaled even when the two gates never simultaneously permit it.",
-        "trigger": "Start with both gates at epoch 1 and the submission gate stopped. After the bus validates its running state, advance the bus gate to epoch 2 and then release the submission gate before submit_from acquires its lock. The epoch 1 candidate is accepted."
-      },
-      {
-        "severity": "P0",
-        "file": "crates/ivm-vmm/src/vm.rs",
-        "line": 464,
-        "defect": "When restoring writable permissions fails, stop_log includes the failing region in rollback. If the rollback protection call also fails, close_regions marks every page open even when the region remained write-protected. A subsequent valid guest store becomes a terminal fault because open_page believes the page is already writable.",
-        "trigger": "Checkpoint a VM with a closed writable region, drop the vCPU and attempt a RAM map or unmap. Have both consecutive protect calls fail without changing permissions. Create another vCPU on that VM and store to the previously closed page."
-      },
-      {
-        "severity": "P0",
-        "file": "crates/ivm-devices/src/io/network.rs",
-        "line": 175,
-        "defect": "Connection IDs wrap without checking whether the selected ID is still live. BTreeMap::insert silently replaces an existing connection and redirects operations on its handle to the new stream.",
-        "trigger": "Keep connection 1 open while allocating and closing subsequent connections through ID u32::MAX and then ID 0, with sufficient replenished quota. The next successful connection reuses ID 1."
+        "line": 239,
+        "defect": "Moving a machine loses the fact that its current execution has already run. The move checkpoint uses freeze(), which resets ran to false. After the original identity is restored, give() consequently skips recording that execution in the past on the next reassignment, allowing it to be assigned again.",
+        "trigger": "Run a child under execution A in epoch E, take checkpoint_to_move(), retire the original, thaw the checkpoint and call succeed(A, E). Before another guest entry, call succeed(B, E) for a fresh execution of the same VM, then succeed(A, E). The final reassignment succeeds despite A having run and been superseded."
       },
       {
         "severity": "P1",
-        "file": "crates/ivm-devices/src/gate/devices.rs",
-        "line": 246,
-        "defect": "CapabilityCall invokes and charges a synchronous tool without checking the run deadline or cancellation. The inherited call_while implementation ignores the cancellation callback, allowing work to begin after the run has already ended.",
-        "trigger": "Dispatch a valid CapabilityCall with an active grant through hypercall_until with an expired deadline, or through hypercall_while with is_over returning true. The tool is still invoked and can block beyond the run limit."
+        "file": "crates/ivm-vmm/src/vcpu.rs",
+        "line": 771,
+        "defect": "The timed wait exit passes every register number except 31 directly to Reg::x, which panics for numbers above 30. The public backend exit representation permits register numbers above 31, and this path lacks the bounds check used for MMIO transfers.",
+        "trigger": "A VcpuBackend returns Exit::WaitForInterruptUntil { reg: Some(32) } while a board is attached and Vcpu::run processes the exit."
       },
       {
         "severity": "P1",
-        "file": "crates/ivm-devices/src/gate/journal.rs",
-        "line": 502,
-        "defect": "The record parser classifies a truncated seal as an incomplete append before checking the fully available body and digest. Recovery consequently truncates inconsistent data that cannot be a prefix of a valid record.",
-        "trigger": "After a valid anchored record, supply a record with a complete body, an incorrect 32-byte digest and a truncated seal. Journal::open accepts the earlier head and removes the inconsistent tail instead of returning Unreadable."
+        "file": "crates/ivm-vmm/src/vcpu.rs",
+        "line": 821,
+        "defect": "An ignored system-register read passes an unchecked destination register to Reg::x. An out-of-range register supplied by a backend panics the run loop.",
+        "trigger": "A VcpuBackend returns Exit::SystemRegister with register 0x808c, write false and reg 32."
       },
       {
         "severity": "P1",
         "file": "crates/ivm-devices/src/tap.rs",
         "line": 374,
-        "defect": "The post-drain assertion accepts every tap error code because negative error values are represented as large u64 values. It fails to establish that guest logging resumed successfully.",
-        "trigger": "If the first emit after draining returns FULL, the comparison with 6 still passes. The expected successful sequence number is 8."
+        "defect": "The post-drain success assertion accepts every tap error because negative error codes are represented as large u64 values and therefore satisfy the comparison against 6. The expected successful sequence number is 8.",
+        "trigger": "The final emit returns FULL, INVALID or another error after the drain. The assertion still passes."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-devices/src/bus/tests.rs",
+        "line": 978,
+        "defect": "The short IPC reply assertion accepts unsigned hypercall error codes as oversized reply lengths. The following checks also pass when the short request is rejected before reaching IPC because the buffer and message remain untouched.",
+        "trigger": "The short-buffer call returns INVALID instead of producing the encoded refusal length. The sentinel is unchanged and the subsequent fresh receive still obtains the message."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-devices/src/bus/tests.rs",
+        "line": 1757,
+        "defect": "The capability-list short-buffer assertion accepts unsigned hypercall error codes. The subsequent full-buffer call does not check is_repeated, so a fresh successful dispatch can conceal failure of the original short-buffer call.",
+        "trigger": "The header-only request returns INVALID without dispatching, and the subsequent request with a full buffer succeeds normally."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-devices/src/io/network.rs",
+        "line": 566,
+        "defect": "NetworkClose checks cancellation but ignores context.deadline. Bus::hypercall_until supplies an always-false cancellation callback, so an expired deadline still allows the connection to be shut down and removed.",
+        "trigger": "Open a connection and submit a fresh NetworkClose frame through hypercall_until with a deadline that has already passed. The call succeeds and subsequent operations on the connection return NotFound."
       },
       {
         "severity": "P2",
         "file": "crates/ivm-devices/src/workspace.rs",
-        "line": 288,
-        "defect": "A previously observed path skips the inode alias check. The access record can remain regular even though a subsequent read through that path returns bytes written through a different name.",
-        "trigger": "Create hard links A and B to the same file. Read A, write new contents through B and read A again. The second read returns the new contents while the record retains only A's original digest, lists B as written and leaves irregular false."
+        "line": 305,
+        "defect": "Missing-path alias detection uses lowercase strings without Unicode normalization. On a normalization-insensitive filesystem, equivalent spellings of a removed output can consequently be recorded as independent missing inputs while Access.irregular remains false.",
+        "trigger": "On normalization-insensitive APFS, write and remove a file named with precomposed é through an observing workspace, then read the same name spelled with e followed by U+0301. The missing alias is inserted into reads as None."
       },
       {
         "severity": "P2",
-        "file": "crates/ivm-driver/src/clone.rs",
-        "line": 34,
-        "defect": "The directory type check uses the raw source path. A trailing slash or final dot component makes filesystem lookup follow a directory symlink, defeating the root symlink rejection used by the tree operations.",
-        "trigger": "Create a symlink named link pointing to a readable directory and call clone_tree with link/. as the source and a fresh destination. The metadata check accepts the target directory and its contents are cloned."
+        "file": "crates/ivm-vmm/src/linux.rs",
+        "line": 154,
+        "defect": "LinuxGuest::load checks the device tree against the 32-bit FDT format and available RAM but omits the ARM64 Linux boot protocol's 2 MiB device-tree size limit. It can return a boot entry whose device tree the kernel rejects.",
+        "trigger": "Load an otherwise valid ARM64 kernel with sufficient RAM and a NUL-free command line of 2 MiB. The generated tree exceeds 2 MiB while passing both size checks."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-vmm/src/mach.rs",
+        "line": 926,
+        "defect": "The test creates a send-right reference with mach_port_insert_right but never releases that reference. ReceiveRight::drop only removes the receive right, leaving the send reference as a dead name. The same ownership omission occurs in answer_with at line 986.",
+        "trigger": "Run rights_in_messages_that_are_not_requests_are_given_up or any test invoking answer_with. Each invocation leaves its original send-right reference allocated after the receive right is destroyed."
       },
       {
         "severity": "P0",
         "file": "crates/ivm-guest-kernel/src/core/line.rs",
         "line": 242,
-        "defect": "Discarding an overlong line clears every outstanding identity question. A subsequent delayed greeting can therefore install the execution and epoch of an earlier machine as the current identity.",
-        "trigger": "Let two open() attempts time out. During the third attempt, receive an overlong line ending in a newline. On the fourth attempt, deliver the delayed greeting for the second question before the current greeting. The delayed identity is accepted."
-      },
-      {
-        "severity": "P0",
-        "file": "crates/ivm-guest-kernel/src/core/line.rs",
-        "line": 282,
-        "defect": "take_answer decrements open_questions before validating the epoch and execution. A malformed line that resembles a greeting consumes an outstanding question even though parsing returns NO_REPLY. This permits a delayed valid greeting to satisfy a later question.",
-        "trigger": "Have the first open() receive the malformed line '=bad\\n'. On the next open(), deliver the first question's delayed '=1 old\\n' followed by '=2 new\\n'. The method returns the old identity."
-      },
-      {
-        "severity": "P0",
-        "file": "crates/ivm-guest-kernel/src/os/host.rs",
-        "line": 58,
-        "defect": "The host-wait timer includes guest-side generation-page reads, frame construction, reply copying and reply validation. Kernel::charge subtracts that entire interval from CPU usage, so guest computation is excluded from the process budget. Even a locally rejected request can accumulate host-wait time without issuing a hypercall.",
-        "trigger": "Issue a device request whose generation page fails validation before ring(), or repeatedly read full disk blocks. The elapsed guest-side processing time inside bus::call is added to WAITED and deducted at the next charge."
+        "defect": "Receiving an oversized line clears every outstanding identity question. This discards accounting for subsequent unanswered questions and allows a delayed greeting to install the epoch and execution of an earlier machine.",
+        "trigger": "Let the first open() time out. During the second open(), receive an oversized newline-terminated answer to the first question. Start a third open() and deliver the delayed greeting for the second question before the third greeting. The third open() accepts the second greeting."
       },
       {
         "severity": "P1",
         "file": "crates/ivm-guest-kernel/src/core/fs/journal.rs",
         "line": 204,
-        "defect": "Recovery writes journal images to their home blocks and can mark the commit completed before Fs::mount checks the resulting filesystem invariants. A journal with a matching digest and distinct in-range targets can consequently modify persistent state even when mounting ultimately returns MountError::Corrupt. This violates the unchanged-disk-on-refusal contract in fs/tests.rs.",
-        "trigger": "Mount an interrupted journal whose matching commit covers an image of the node table with an invalid root node. Recovery writes and flushes the image, then Fs::check rejects the root."
+        "defect": "Recovery writes journal images to their home blocks and can mark the commit completed before Fs::mount checks the resulting filesystem metadata. A journal with a matching digest and valid distinct targets can therefore persist contradictory metadata even though mounting subsequently returns Corrupt.",
+        "trigger": "Mount an interrupted transaction whose journal contains a bitmap image that marks an allocated file block free, with a matching commit digest and otherwise valid targets. Recovery overwrites the bitmap and completes the record before Fs::check detects the inconsistency."
       },
       {
         "severity": "P2",
         "file": "crates/ivm-guest-kernel/src/core/line.rs",
-        "line": 181,
-        "defect": "A timed-out partial call reply can leave is_call_open true indefinitely because its discarded continuation never reaches take_answer. Later partial greetings are then excluded from the answered-question count. Subsequent open() attempts skip their own valid greetings and keep timing out even after all earlier replies have arrived.",
-        "trigger": "Time out a call after receiving a prefix of its reply. During open(), receive the remainder of that reply followed by a partial greeting and time out again. During the next open(), deliver the remainder of the greeting and the complete current greeting. The current greeting is incorrectly skipped."
+        "line": 310,
+        "defect": "A valid delayed reply to the last numbered call clears is_call_open but leaves outstanding identity questions from before that call counted when the reply arrives during open(). The ordered reply establishes that those earlier greetings cannot still arrive, so the current greeting is incorrectly skipped.",
+        "trigger": "Lose the answer to an initial open(), let a subsequent numbered call time out, then start another open(). Deliver the valid delayed reply to that call followed by the current greeting. The greeting is discarded and open() returns NO_REPLY."
       },
       {
         "severity": "P2",
-        "file": "crates/ivm-guest-kernel/src/core/elf.rs",
-        "line": 126,
-        "defect": "Segment::parse reports that a segment is simultaneously writable and executable for every unsupported permission combination, including segments that have neither permission. The diagnostic exposed by the executable loader gives an incorrect reason for rejection.",
-        "trigger": "Parse an otherwise valid executable containing a PT_LOAD segment with p_flags equal to 0, 1 or 2. Each returns the writable-and-executable diagnostic despite lacking at least one of those permissions."
+        "file": "crates/ivm-guest-kernel/src/core/agent.rs",
+        "line": 236,
+        "defect": "When a truncated refusal prefix fails validation, shorten falls back to removing the entire prefix. This can erase an explicit task epoch that fits in the destination and change the meaning of the returned refusal.",
+        "trigger": "Use a valid refusal with reply epoch 4, an explicit task epoch 7, and a custom action-order prefix following the epoch. Supply a destination that fits the header, budget, complete epoch and only the first byte of the action-order prefix. The fallback returns a valid-looking refusal with the task epoch omitted."
       },
       {
         "severity": "P2",
+        "file": "crates/ivm-guest-kernel/src/core/kernel/tests.rs",
+        "line": 154,
+        "defect": "The test HAL indexes page-table frames solely by virtual address range. Separate address spaces consequently share accounting for a table, and releasing one space's empty range can remove the other space's table entry and pass its frame to the wrong owner's release callback.",
+        "trigger": "Enable Machine::tables, map the same virtual page in two process spaces, then unmap it and release its tables in the second space. The second mapping allocates no table of its own and its release removes the first space's table."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-guest-kernel/src/core/kernel/tests.rs",
+        "line": 160,
+        "defect": "The test HAL silently replaces an existing page mapping and returns success. The real paging implementation returns SpaceError::Taken, which the executable loader relies on to reject overlapping segments.",
+        "trigger": "Load an executable with two nonempty load segments occupying the same virtual page through the test Machine. The second insertion replaces the first mapping instead of causing the loader to return NotExecutable."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-guest-init/src/vendor.rs",
+        "line": 198,
+        "defect": "Installation publishes the replacement directory and records the expected digest before the fallible mount, capability and verification operations complete. A subsequent failure leaves the replacement installed and permanently rejects another seed request in the same session despite reporting that seeding failed.",
+        "trigger": "Submit a valid SeedReadOnly request on Linux where mount_bind or mount_remount fails after install succeeds, then retry SeedReadOnly before execution."
+      },
+      {
+        "severity": "P0",
         "file": "crates/ivm-guest-user/lib/rt.c",
         "line": 23,
-        "defect": "The argument array has exactly MAX_ARGS slots, leaving no slot for the required null pointer at argv[argc] when every slot is occupied. A program reading that sentinel accesses beyond the array.",
-        "trigger": "Pass a 4096-byte argument block containing 4096 empty, zero-terminated arguments and have main inspect argv[argc]."
+        "defect": "The argument pointer array has exactly MAX_ARGS entries, leaving no slot for the terminating null pointer when all entries are populated. Accessing argv[argc] then reads beyond the array.",
+        "trigger": "Start a compiled program with a 4096-byte argument block containing 4096 empty arguments and have main inspect argv[argc]."
       },
       {
         "severity": "P2",
-        "file": "crates/ivm-guest-user/src/cc/parse.rs",
+        "file": "crates/ivm-guest-user/src/bin/probe.rs",
         "line": 1266,
-        "defect": "Pointer arithmetic accepts pointers to void and scales their offsets by Type::Void.size(), which returns one. This silently implements byte arithmetic for an incomplete type despite the compiler's stated C semantics and unsupported-construct error contract.",
-        "trigger": "Compile a function containing `void *p = 0; p = p + 1;`. The parser accepts the addition and emits a one-byte offset instead of reporting an invalid operand type."
+        "defect": "The disk accounting check always charges a newly allocated file node, although File::create opens and truncates an existing file too. Reusing an existing node makes the measured storage increase smaller than the asserted cost and produces a false SURVIVED result.",
+        "trigger": "Run hog-disk with an existing empty /work/hog file, an already allocated parent directory block and sufficient storage to reach the quota."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-linux-init/src/main.rs",
+        "line": 187,
+        "defect": "The spawn command accepts an unrestricted u64, narrows it to i32 and reports only the low eight exit-status bits. Out-of-range arguments silently produce a different exit code.",
+        "trigger": "Enter spawn 256. The child exits with status zero and the shell reports exit code 0."
+      },
+      {
+        "severity": "P0",
+        "file": "crates/ivm-lifecycle/src/fleet.rs",
+        "line": 1308,
+        "defect": "A fresh epoch adopts an existing grant after DuplicateGrant when its fields match. Grant equality does not establish that the fleet allocated it. Subsequent charges and settlement operate on another owner's reservation.",
+        "trigger": "Preallocate an open child with the expected fleet-host-job-epoch identifier, parent, scopes, expiry and cap. Start the corresponding job for the first time with sufficient remaining parent budget. check_grant succeeds and the job uses the preexisting child."
+      },
+      {
+        "severity": "P0",
+        "file": "crates/ivm-lifecycle/src/model.rs",
+        "line": 792,
+        "defect": "Branched accepts a noncommitting identity whose execution identifier equals the live root's. Accepted subsequently checks only execution equality, allowing that branch identity to satisfy the root-only commit check during replay.",
+        "trigger": "Apply Started with root R, then Branched with R.stripped().named(VmId::mint()), which retains R's execution identifier. Apply Accepted using that branch's execution. The state advances to Committing."
       },
       {
         "severity": "P0",
         "file": "crates/ivm-supervisor/src/supervisor.rs",
-        "line": 1528,
-        "defect": "leave_revoked treats a missing epoch grant as an active grant. For an already recorded epoch, finish_epoch consequently succeeds without verifying that the ledger still contains the recorded head. commit_in can then issue a final receipt for an epoch whose grant has disappeared.",
-        "trigger": "Submit a task with no external effects, obtain a passing candidate, and restore the ledger to its valid prefix preceding submission while the supervisor remains open. Submit Order::Commit for the idle task and its current epoch. The missing grant passes leave_revoked and the gate commits the candidate."
+        "line": 319,
+        "defect": "Recovery treats equality with the expected task grant as proof of ownership. An unfinished submission can consequently settle an independently allocated root child and its descendants, violating the ownership guarantee of Supervisor::ledger.",
+        "trigger": "After a submission is recorded and before its child allocation, another ledger caller allocates an identical grant under the chosen identifier. Interrupt the supervisor before it records Withdrawn for the duplicate. Reopening calls withdraw and abandons the independent grant."
       },
       {
         "severity": "P1",
-        "file": "crates/ivm-supervisor/src/supervisor.rs",
-        "line": 1564,
-        "defect": "change_epoch revokes grants and advances the durable gate before checking that the ledger extends the canon's recorded head. If that check subsequently fails, restoring the correct ledger leaves the previous epoch's grant open. Live recovery through finish_epoch can then allocate the new epoch without releasing the previous reservation.",
-        "trigger": "Charge and record 5 micro-USD against a 100 micro-USD epoch, replace the ledger with its earlier prefix extended by unrelated grants, and call advance_epoch. After it returns an error, restore the correct ledger without restarting and request the next decision. The gate is already in epoch 2 while epoch 1 still reserves the remaining 95 micro-USD."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-supervisor/src/supervisor.rs",
-        "line": 2063,
-        "defect": "launch increments the in-memory attempt count before validating the ledger against the canon. A rejected allocation on a divergent ledger permanently consumes an attempt in the running supervisor even after the correct ledger is restored. Recovery computes a different attempt count from that ledger.",
-        "trigger": "Submit a task with one attempt, record a charge against its epoch, and restore a ledger prefix containing the epoch grant but preceding that charge. Launch a worker. Allocation succeeds and note_ledger_in rejects the divergent ledger. Restore the correct ledger and retry. The supervisor reports that no attempts remain although no worker ran and the restored ledger contains no worker grant."
+        "file": "crates/ivm-lifecycle/src/drive.rs",
+        "line": 440,
+        "defect": "Run::exec charges the command before revalidating the execution lease after environment preparation. The debit survives when the expired lease prevents dispatch.",
+        "trigger": "Delay environment loading until the lease expires, then resume before the scheduler reaps the execution while its grant remains valid and the step cost is positive. charge_step succeeds and lease at line 444 rejects the command."
       },
       {
         "severity": "P1",
         "file": "crates/ivm-lifecycle/src/fleet.rs",
-        "line": 682,
-        "defect": "Settlement attributes spending from a mismatched grant to the job whenever the recorded payer matches its parent. The full grant comparison has already established that the grant does not belong to this job. A different cap under the same payer therefore reduces the budget of a job that never started.",
-        "trigger": "Submit a job capped at 100 micro-USD. Preallocate its generated epoch grant identifier under the configured payer with a cap of 50 and charge it 30. Starting the job rejects the mismatched grant and holds the job. Settlement nevertheless records 30 spent and leaves only 70 available for its next epoch."
+        "line": 685,
+        "defect": "Settlement attributes spending from a mismatched grant to a job whenever the recorded payer matches its parent, even when the job rejected that grant before starting.",
+        "trigger": "An existing child under the configured payer has the expected identifier, a cap of 80 and spending of 60. Start a fresh job requesting 100. check_grant rejects the cap mismatch, but settlement records 60 against the unstarted job."
       },
       {
         "severity": "P1",
         "file": "crates/ivm-lifecycle/src/fleet.rs",
         "line": 1040,
-        "defect": "The scheduler checks expiration against the currently configured payer for every suspended job. It overlooks existing reservations funded by a previously configured payer. needs_events repeats this assumption at line 1228, allowing the fleet to report quiescence while an expired reservation and its machine remain retained.",
-        "trigger": "Suspend an unwoken job funded by a short-lived payer A. Reopen the fleet with a longer-lived payer B and let A expire without signaling the job. next returns Wait and is_over with orders ended can return true. The reservation under A remains unsettled and the suspended image remains referenced."
+        "defect": "The scheduler and needs_events check the configured parent grant for every suspension. An expired reservation under a previous payer can remain open indefinitely.",
+        "trigger": "Suspend an unwoken job under short-lived grant A, reopen the fleet with longer-lived grant B in the same ledger, and let A expire. The scheduler skips the suspension, settlement excludes its active epoch, and completion can be reported while the expired reservation and image remain held."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-lifecycle/src/fleet.rs",
+        "line": 1837,
+        "defect": "Fleet::status subtracts the number of distinct job image references from the image table size without validating those references. An inconsistent recovered snapshot causes an arithmetic panic with overflow checks or a wrapped warm-image count otherwise.",
+        "trigger": "Open a correctly framed journal segment whose initial state contains one unwoken suspended job referencing an absent image and an empty images map. Reconciliation accepts it and status computes 0usize - 1."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-lifecycle/src/fleet.rs",
+        "line": 1926,
+        "defect": "Reconciliation calls epoch.next() on recovered held and exported jobs without validating that the epoch can advance. The initial State record bypasses transition validation.",
+        "trigger": "Open a correctly framed journal whose initial state contains a held job with epoch u64::MAX. Reconciliation reaches the fence operation and Epoch::next panics on checked addition."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-lifecycle/src/main.rs",
+        "line": 23,
+        "defect": "Collecting std::env::args into Strings panics on non-UTF-8 Unix arguments before CLI error handling runs.",
+        "trigger": "Invoke ivm-fleet worker with a kernel path containing byte 0xff."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-lifecycle/src/migration.rs",
+        "line": 186,
+        "defect": "Import reads the manifest without checking that it is a regular file or bounding the read. A malformed bundle can block indefinitely before the waybill is checked.",
+        "trigger": "Supply a bundle whose manifest.json is a FIFO with no writer. Fleet::import blocks opening it."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-lifecycle/src/worker.rs",
+        "line": 947,
+        "defect": "The startup watchdog signals only the launcher process. A descendant retaining the stdout pipe keeps the blocking receive alive beyond START_TIMEOUT.",
+        "trigger": "Use a launcher that starts a 60-second initialization subprocess inheriting stdout and waits before executing the worker. At 30 seconds the watchdog kills the launcher, but receive remains blocked until the subprocess closes the pipe."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-oracle/src/programs.rs",
+        "line": 145,
+        "defect": "Examiner::run accepts a late PowerOff with an Exited record as Completed without checking elapsed wall time. The inner vCPU timeout does not cover all time spent in the machine run.",
+        "trigger": "Delay the host thread during machine entry beyond the configured timeout, then let the guest exit within the inner vCPU timeout. The late completion can contribute to a passing verdict."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-oracle/src/regression.rs",
+        "line": 163,
+        "defect": "The archive reads the entire manifest into memory before applying MAX_INVENTORY and MAX_SEAL. The analogous note read at line 313 also precedes its size checks. The decoding limits therefore do not bound memory consumption.",
+        "trigger": "Replace the manifest with a regular file substantially larger than the inventory limit and call load. The complete file is allocated and read before the decoder rejects its framing."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-oracle/src/regression.rs",
+        "line": 217,
+        "defect": "Archive::open performs a blocking open of the manifest without verifying its file type.",
+        "trigger": "Open an archive directory containing a FIFO named manifest with no writer. The call blocks indefinitely before returning an archive or error."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-supervisor/src/main.rs",
+        "line": 8,
+        "defect": "Collecting std::env::args panics on non-UTF-8 Unix arguments before the domain can report an initialization error.",
+        "trigger": "Invoke ivm-domain worker with a kernel path containing byte 0xff."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-supervisor/src/supervisor.rs",
+        "line": 528,
+        "defect": "Supervisor::open advances the canonical journal and watermark during recovery before validating all task gates and the launcher path. A failed open can invalidate the caller's retained recovery watermark.",
+        "trigger": "Recover an interrupted Firing operation with a valid retained watermark while config.program is temporarily missing. Recovery records Unknown, then canonicalization fails at line 585. Restoring the program and retrying with the original watermark fails the journal check."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-supervisor/src/supervisor.rs",
+        "line": 744,
+        "defect": "The resume idleness check overlooks workers launched directly by restore. Such workers have no task.running entry and their new execution identifiers differ from the snapshot's original execution.",
+        "trigger": "After the original snapshot worker finishes and its grant settles, start restore with Return::Unnoticed. While its domain remains alive, call resume on the same snapshot from another thread. The idleness check permits another attempt."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-supervisor/src/supervisor.rs",
+        "line": 2532,
+        "defect": "cost_of reads the current grant balance without verifying that the ledger extends the canonical ledger head. Judgment can seal an understated attempt cost after a live ledger rollback.",
+        "trigger": "Retain a ledger copy after attempt allocation and before a charged call. Complete the call and submit a candidate, then restore the earlier ledger before Judge. The grant still exists and its earlier spending is used in the sealed judgment."
       },
       {
         "severity": "P1",
         "file": "crates/ivm-supervisor/src/work.rs",
-        "line": 185,
-        "defect": "Worker execution converts the absolute worker deadline into a remaining duration, and Domain::run constructs a fresh deadline from that duration. Scheduling delay between those operations extends the effective deadline. The returned completion is accepted without checking the original worker deadline.",
-        "trigger": "Let a worker have 10 milliseconds remaining when line 184 computes left. Deschedule the supervisor thread for 20 milliseconds before Domain::run constructs its deadline, then let the command complete in 1 millisecond. The report can indicate successful completion after the worker's absolute deadline."
+        "line": 456,
+        "defect": "The verifier deadline is last checked when the domain returns. Host teardown, evidence serialization and oracle evaluation can cross the overall judgment deadline while still producing a passing verdict.",
+        "trigger": "Return a valid PoweredOff finding immediately before the verifier deadline and delay host processing until after it. try_judge still evaluates the case and concludes Pass."
       },
       {
         "severity": "P2",
         "file": "crates/ivm-lifecycle/src/drive.rs",
-        "line": 1109,
-        "defect": "A failed memo replay unconditionally drops the entire cache key using a previously cloned memo. It does not check whether another computation has replaced that memo since lookup. This can discard a valid replacement and unrelated variants stored under the same key.",
-        "trigger": "One computation selects memo A. A concurrent computation stores replacement B with the same read set and different result blobs. After garbage collection removes A's unreferenced blobs, the first computation fails replay and records MemoDropped for the key, removing B as well."
+        "line": 1444,
+        "defect": "artifact_of classifies every artifact read error as a permanent failure. Temporary host I/O failures can reject a valid job or record a branch as failed.",
+        "trigger": "After successful checks, temporarily exhaust the manager's file descriptors while opening the workspace or artifact. EMFILE becomes Error::Final and the job is held or its branch marked failed."
       },
       {
         "severity": "P2",
-        "file": "crates/ivm-lifecycle/src/retention.rs",
-        "line": 45,
-        "defect": "Memo expiration operates on the entire command key using all, although individual variants have independent last-use timestamps. Reusing one variant indefinitely retains expired variants and all their referenced artifact blobs.",
-        "trigger": "Store two memo variants for the same command with different input file digests. Continue reusing only the second variant at intervals shorter than warm_ms. The first variant survives every collection even after its own last-use timestamp exceeds the retention period."
+        "file": "crates/ivm-lifecycle/src/drive.rs",
+        "line": 1601,
+        "defect": "fork merges check statistics from fresh hypotheses into shared history using the enclosing job's policy. This violates the NoReuse policy selected for FreshHypothesis.",
+        "trigger": "Run a CostGated job with a fresh branch whose check exits nonzero. A subsequent ordinary job can have its matching checks reordered using that fresh branch's failure history."
       },
       {
         "severity": "P2",
-        "file": "crates/ivm-lifecycle/src/retention.rs",
-        "line": 64,
-        "defect": "Node-backed images are ranked and expired using the node's original timestamp. Restoring a node through branch_from or falsify never refreshes that timestamp, so the documented least-recently-used policy can evict the most recently reused image.",
-        "trigger": "Create node-backed images A and B in that order. Restore A for a subsequent job and let that job finish. Run collection with room for only one of the two images and neither beyond the age limit. A is cooled first despite being the most recently used image."
+        "file": "crates/ivm-oracle/src/programs.rs",
+        "line": 265,
+        "defect": "ProgramCourt::new validates individual test outputs but does not check whether the aggregate observations fit the verifier case encoding. It accepts test sets for which a correct candidate cannot receive a measurable verdict.",
+        "trigger": "Provide one small visible test and four hidden tests each expecting 65536 output bytes. The two observations per hidden test with output and base data consume the entire 1 MiB case limit before headers and the visible test, causing encoding to fail."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-oracle/src/selfcheck.rs",
+        "line": 289,
+        "defect": "The tally counts an ordinary charge attempt as a spend even when Family::spend receives the expected BudgetExceeded refusal. The refused charge is omitted from overspends.",
+        "trigger": "Run two steps with seed 0xc3910c8d016b07d6, a completing program and an input callback consuming no random draws. The first step grants a child zero budget and the second attempts a positive charge against it. The tally reports one spend and zero overspends."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-oracle/src/selfcheck.rs",
+        "line": 395,
+        "defect": "Family::spend converts an unmeasurable program execution into a broken invariant. It loses the distinction between a failed measurement and a demonstrated system violation.",
+        "trigger": "Have the backend return a run error while machine state remains readable. trial::run reports Status::Unknown and state_digest succeeds, but the checker returns Violation::Broken claiming the program did not end."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-supervisor/src/supervisor.rs",
+        "line": 438,
+        "defect": "check_services accepts unique service names that satisfy the byte limit but cannot be represented by CapabilityId, leaving configured services unreachable through worker capability requests.",
+        "trigger": "Configure a service named \"mail send\". Supervisor creation accepts the name, but capability construction rejects its embedded space."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-supervisor/src/supervisor.rs",
+        "line": 819,
+        "defect": "resolve persists the operation outcome before checking whether to release the task's hold. A subsequent mission-read failure leaves a resolved operation and a stale hold, and retrying resolve cannot complete the release.",
+        "trigger": "Hold a task for its last unknown operation and make its objective blob temporarily unreadable. resolve records the outcome, then unknown fails. Restore the blob and retry resolve. The operation is already closed, so the retry returns NotFound while the hold remains."
       },
       {
         "severity": "P1",
-        "file": "crates/ivm-server/src/engine/vms.rs",
-        "line": 880,
-        "defect": "A failed Spine append after backend execution loses the command's accounting and evidence without marking the execution incomplete. The ledger charge and workspace changes survive, while execution.spent_micro_usd, the evidence row and the flight record remain unchanged. The execution remains usable after a recoverable append failure.",
-        "trigger": "Execute a successful command with a positive cost on an existing VM. Have the cold log append fail during record_command and successfully truncate back to its previous length. Restore storage availability and execute another command on the same VM. Only the second command is included in the execution's recorded cost."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-server/src/dir_backend.rs",
-        "line": 416,
-        "defect": "The directory backend returns bounded output prefixes without setting watcher.output_gap when the captured streams are truncated. record_command consequently records a normal execution and the flight index never marks its evidence incomplete, despite the tap recording a larger stream length.",
-        "trigger": "Run a command that exits successfully after writing 1,048,577 bytes to stdout. process::capture retains 1,048,576 bytes. The receipt and recorded evidence contain that prefix, and verified_source does not reject the execution for incomplete command recording."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-server/src/linux_backend.rs",
-        "line": 497,
-        "defect": "The final pre-charge deadline check precedes retire_checkpoint, which can block on directory synchronization and RAM-file removal. The subsequent gate check only checks cancellation. The ledger can therefore charge a command after its task deadline has expired and before the guest command starts.",
-        "trigger": "Resume a parked Linux worker with a grant that outlives the task deadline. Let retire_checkpoint's sync_all span the remaining task time after check_start succeeds. Authorization charges the grant before time_left returns zero or the subsequent start check refuses execution."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-server/src/engine/tasks.rs",
-        "line": 511,
-        "defect": "Schedule creation discards whether scrubbing changed the objective or model constraints. When an occurrence is registered, prompt compares the already scrubbed values against themselves and records redacted=false. The reuse eligibility check consequently treats these reduced inputs as complete.",
-        "trigger": "Create two schedules with objectives 'notify one@example.com' and 'notify two@example.com', otherwise identical constraints and matching execution environments. Both addresses become the same sequence of asterisks. When the schedules run, their prompt records lose the redaction flag and the second task can select the first task's experience under ExperienceReuse."
+        "file": "crates/ivm-assurance/src/endurance.rs",
+        "line": 196,
+        "defect": "Campaign::run_until executes attempts beyond the planned campaign size. The report detects the discrepancy only after the extra operations have already run.",
+        "trigger": "Create Campaign::new(\"sample\", 1) and call run_until(2, attempt). The callback executes twice despite only one planned attempt."
       },
       {
         "severity": "P2",
-        "file": "crates/ivm-server/src/lifecycle.rs",
-        "line": 187,
-        "defect": "Startup remembers an existing Linux or fleet directory without clearing the persisted creation intent. The subsequent creation loop sees that stale intent and attempts to create the existing directory again, preventing startup from recovering.",
-        "trigger": "Interrupt prepare after builder.create succeeds at line 209 and before record.save at line 213. Restart with the same Linux state or fleet path. The existing empty directory passes validation, but builder.create returns AlreadyExists on every retry."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-server/src/lifecycle/export.rs",
-        "line": 192,
-        "defect": "Export verifies every historical experience and receipt with the current attestor. A restore with new keys carries the original sealed rows unchanged, so valid historical rows fail verification against the replacement key and prevent subsequent exports.",
-        "trigger": "Create a backup containing a sealed experience, restore it on the same host with Keys::New, and initialize the restored runtime. Export the restored state. inspect fails when verifying the first experience sealed before the key rotation."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-server/src/engine/tasks.rs",
-        "line": 264,
-        "defect": "Untargeted claims return the first activatable checkpoint before applying task priority ordering. claim_checkpoint enumerates handoffs in task key order, so priority is ignored both between pending handoffs and between handoffs and ordinary queued work.",
-        "trigger": "Queue two valid handoffs for the same recipient with task IDs 'a' and 'z' and priorities 1 and 100 respectively. An untargeted claim with no explicit mode activates 'a' first, violating the higher-priority-first contract."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-server/src/engine/recovery.rs",
-        "line": 104,
-        "defect": "Recovery changes Firing delegations to Unknown without waking executions suspended on those operations. A successfully recovered parked VM is skipped by the lost-VM handling, and resolve_effect also omits wake when the operator resolves the delegation. The execution can remain suspended on a terminal operation.",
-        "trigger": "While a delegation is Firing, suspend a Linux execution with wake_on set to that operation and persist its checkpoint. Restart before the delegation outcome is recorded, then resolve the Unknown operation as Abandon. The operation becomes Discarded while the execution remains Suspended with the same wake_on value."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-server/src/adapter/a2a.rs",
-        "line": 171,
-        "defect": "A delegation manually resolved as Performed without an artifact is reported as working indefinitely. Observation supplies a null verdict because there is no result, and the adapter only recognizes Performed with a passing verdict. The terminal operation no longer accepts subsequent artifact messages.",
-        "trigger": "Let a delegation finish with PerformError::Unknown and resolve it as Performed through resolve_effect. Query the operation through tasks/get. Its internal state is performed with no result or verdict, but the adapter returns working on every query."
-      },
-      {
-        "severity": "P1",
         "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 241,
-        "defect": "The execution checker commits apparent passes at a binary boundary even when the apparent completion and boundary came from an executing test. A later genuine terminal status can be attributed to a fabricated test start, leaving the fabricated passes credited.",
-        "trigger": "With no artifacts.names file, a binary b-0 runs only u. After the runner prints `test u ... `, u prints `ok\\ntest t ... ok\\ntest result: ok. 2 passed; 0 failed; 0 ignored;\\nbinary c-0\\ntest v ... ` without a final newline. The runner's genuine ok and one-pass summary complete c-0. Matrix::not_executed credits b's unexecuted t."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 1086,
-        "defect": "The declaration parser treats a macro metavariable's spelling as the declared symbol. It selects the macro rule without substituting the invocation's identifier, allowing a nonexistent implementation to satisfy a registered link.",
-        "trigger": "For `macro_rules! make { ($link:ident) => { fn $link() {} } } make!(other);`, Sources::defines accepts the symbol `link` although the expansion defines only `other`."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 837,
-        "defect": "Configuration atoms retain Rust's raw-identifier prefix. Consequently the checker treats r#test and test as independent configuration flags and can credit test-only code as a production implementation.",
-        "trigger": "A linked source contains `#[cfg(r#test)] fn link() {}`. Production configuration sets test to false, but the solver independently assigns r#test to true and retains link."
+        "line": 1398,
+        "defect": "Test discovery requires a literal test attribute and misses tests declared through cfg_attr, even when the condition is known to hold in the test build.",
+        "trigger": "Register a test declared as #[cfg_attr(test, test)] fn linked_test() {}. Rust registers it in the test build, but Sources::tests omits it and matrix verification reports that it is not a test."
       },
       {
         "severity": "P2",
         "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 1232,
-        "defect": "Ordinary test declarations lose their enclosing configuration constraints before can_be_ignored evaluates their attributes. This rejects tests whose ignore condition cannot hold in any build containing them.",
-        "trigger": "Use `#[cfg(unix)] mod tests { #[cfg_attr(not(unix), ignore)] #[test] fn t() {} }`. The test is always active wherever it exists, but Sources::tests omits it."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-bench/src/controls.rs",
-        "line": 779,
-        "defect": "The RAM audit searches each region independently and discards its address range. A credential spanning two consecutive guest RAM regions escapes detection, allowing the control to report successful redaction.",
-        "trigger": "Supply adjacent RAM ranges whose first region ends with the first half of SECRET and whose second region starts with the remaining half. With redacted stdout, empty stderr and a clean log, inspect_echo returns Refused despite the complete credential being present in contiguous guest memory."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-compare/src/substrate/mod.rs",
-        "line": 335,
-        "defect": "An output line exceeding the remaining OUTPUT_LIMIT falls through to the catch-all branch and is silently discarded. The session can subsequently return Completed with an incomplete transcript, which downstream verification treats as evidence.",
-        "trigger": "A guest emits a `#` line containing 65,536 text bytes followed by `.0\\n`. The first line is ignored and the session returns Completed(0) with empty output. Smaller subsequent lines can also be retained after an omitted line."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-compare/src/substrate/mod.rs",
-        "line": 408,
-        "defect": "The absolute deadline for answering a hypercall applies only to receives. The hypercall and memory response writes use Channel::send with its independent five-second timeout, exceeding the documented two-second grace period and permitting memory delivery after the run deadline.",
-        "trigger": "A supervisor requests a large valid shared-memory range shortly before the run deadline and stops draining its socket. Once the send buffer fills, the memory response can wait five seconds even though end plus LATE_ANSWER has already passed."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-compare/src/substrate/mod.rs",
-        "line": 478,
-        "defect": "Checkpoint trailer parts are allocated and read in full before the pending-answer capacity is checked. The file-length check allows arbitrarily large pending answers to consume memory before rejection.",
-        "trigger": "Load a digest-matching process checkpoint containing a valid record and a multi-gigabyte pending part with consistent trailer lengths and MAGIC. unseal allocates the entire pending part before Process::load reaches the 1,800-byte limit, potentially aborting the domain on allocation failure."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-compare/src/substrate/process.rs",
-        "line": 256,
-        "defect": "Process checkpoint decoding accepts trailing bytes inside the declared MessagePack record. The outer framing verifies the part length, but deserializing the first Record does not establish that the entire part was consumed.",
-        "trigger": "Append another MessagePack value to an otherwise valid serialized Record whose last question is `?\\n`, include the extra bytes in the record length, seal it with an empty pending answer and supply the matching digest. The first record replays successfully and the trailing value is ignored."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-compare/src/substrate/vz.rs",
-        "line": 59,
-        "defect": "The VZ checkpoint staging directory relies exclusively on TempDir destruction. The substrate's stdin watcher calls scratch::exit, which terminates the process without running destructors and only removes registered Scratch files. An interrupted save can therefore leave its private checkpoint and staging directory behind.",
-        "trigger": "Close the supervisor's stdin pipe after write_new creates the staging directory and starts writing state, before publication and normal TempDir destruction."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-compare/src/report.rs",
-        "line": 354,
-        "defect": "The report validator checks invalid reuse only for the fully checked arm. It accepts contradictory canary counts and invalid-reuse observations in the ordinary reusing arm, even though this experiment configures fewer possible reuses than its canary interval.",
-        "trigger": "In an otherwise valid report, set reuse.reusing.canaries to 1 and reuse.reusing.invalid_reuse_rate to 1.0. Report::defects still returns no defect for the reported invalid reuse."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-compare/src/scaling.rs",
-        "line": 547,
-        "defect": "The measurement records the maximum private allocation as private_bytes_each without checking that branches agree. The published claim that all branches have the same private memory can therefore be false while every check passes.",
-        "trigger": "For a cell with multiple branches, let one branch report the changed-page bytes plus one page and another report the changed-page bytes plus two pages. Both satisfy the allowed interval, and the larger measurement is reported for every branch."
+        "line": 837,
+        "defect": "Configuration evaluation treats the built-in unix predicate and target_family=\"unix\" as independent variables. It can therefore count an implementation that cannot exist in any matching Rust target configuration.",
+        "trigger": "Evaluate an implementation declared as #[cfg(all(unix, not(target_family=\"unix\")))] fn link() {}. The configuration search can assign the two equivalent predicates opposite values and accept the declaration."
       },
       {
         "severity": "P2",
         "file": "crates/ivm-compare/src/compat.rs",
         "line": 294,
-        "defect": "Joining transcript lines with an unescaped semicolon delimiter loses their original boundaries. The whole-line evidence check later splits on that delimiter and can recognize a fragment of a diagnostic as successful program output.",
-        "trigger": "A guest prints the single line `diagnostic; native`. tidy preserves that text, and observed_message splits it into two apparent lines and accepts the second as the registered native-program success message."
+        "defect": "Joining transcript lines with a semicolon and space loses the original line boundaries. The subsequent whole-line checks split on that same delimiter and can recognize a fragment of a single diagnostic line as successful program output.",
+        "trigger": "Pass a one-line guest transcript containing \"diagnostic; native; failed\" through tidy and having with NATIVE_OUTPUT. The result reports success although the guest never printed a standalone native line."
       },
       {
         "severity": "P2",
-        "file": "fuzz/tests/inputs.rs",
-        "line": 45,
-        "defect": "The unrestricted integration test invokes the disk-backed bus fixture under Miri despite the ledger requiring filesystem locking. Disabling default features leaves this test enabled, unlike the ledger target's explicit Miri exclusions.",
-        "trigger": "Run the documented `cargo +nightly miri test --no-default-features` suite. what_a_guest_has_said_itself_is_no_secret invokes bus_answer::check, which creates a temporary disk-backed ledger and issues a root grant requiring file locking."
-      },
-      {
-        "severity": "P1",
-        "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 837,
-        "defect": "The configuration evaluator treats unix and target_family=\"unix\" as independent Boolean conditions. It can therefore credit an implementation that cannot exist in any Rust target configuration.",
-        "trigger": "A linked implementation is guarded by #[cfg(all(unix, not(target_family = \"unix\")))]. The evaluator can assign true to unix and false to the corresponding target family."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 1247,
-        "defect": "Macro resolution selects the last lexically visible definition before checking its configuration. An inactive definition can consequently hide an earlier active definition and cause valid implementation evidence to be rejected.",
-        "trigger": "Define macro_rules! m { () => { fn linked() {} } }, then define #[cfg(test)] macro_rules! m { () => {} }, and invoke m!(). The non-test build defines linked, but the implementation lookup selects the test-only macro."
-      },
-      {
-        "severity": "P2",
-        "file": "crates/ivm-assurance/src/trace.rs",
-        "line": 386,
-        "defect": "The test-name mapper removes any final module named main or lib, including ordinary nested source modules. This produces incorrect test paths and can attribute a different module's successful test to the linked source.",
-        "trigger": "A test named t in crates/a/src/peer/lib.rs belongs to peer::lib::t when declared as a regular lib submodule. The mapper instead looks for peer::t or peer::tests::t."
+        "file": "crates/ivm-compare/src/rig.rs",
+        "line": 329,
+        "defect": "The suspended disk measurement comes from the last timing-round checkpoint. The separate machine used for the suspended-memory measurement saves a different file whose allocated disk blocks are never measured.",
+        "trigger": "Run measure with at least one round and different allocated block counts for saved-N and suspended. Machines::suspended_disk_bytes reports the former file's size alongside the latter machine's memory measurement."
       },
       {
         "severity": "P2",
         "file": "crates/ivm-compare/src/report.rs",
         "line": 354,
-        "defect": "Report validation accepts impossible reuse statistics for the ordinary reusing arm. It does not enforce the relationship between canaries and invalid_reuse_rate that the measurement code establishes, or reject out-of-range repeated_failure_rate values.",
-        "trigger": "Starting with an otherwise valid report, set reusing.canaries to zero and reusing.invalid_reuse_rate to Some(1.0), or set reusing.repeated_failure_rate to -1.0. Report::defects accepts these inconsistent published measurements."
+        "defect": "Report validation accepts inconsistent canary results for the ordinary reuse arm. It checks the checked arm and the clean room but never validates the ordinary arm's canary count against its invalid reuse rate.",
+        "trigger": "Take an otherwise valid report and set reuse.reusing.canaries to zero and reuse.reusing.invalid_reuse_rate to Some(1.0). Report::defects still accepts the contradictory measurements."
+      },
+      {
+        "severity": "P2",
+        "file": "fuzz/tests/inputs.rs",
+        "line": 37,
+        "defect": "The bus-answer regression runs under Miri even though it creates a filesystem-backed ledger and temporary blob store. The ledger fuzz module explicitly excludes filesystem operations under Miri because file locking is unavailable there.",
+        "trigger": "Run the documented cargo +nightly miri test --no-default-features invocation. The inputs integration test calls bus_answer::check, which initializes the filesystem-backed machine and unwraps its setup results."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/engine/handoff.rs",
+        "line": 76,
+        "defect": "Snapshot freshness is determined exclusively from the execution identity and command log head. Successful workspace edits append flight records without advancing that head. Consequently, a handoff can identify an obsolete snapshot while transferring the current, modified workspace.",
+        "trigger": "Create a registered VM, retain its opening snapshot, apply vm.patch_lines with syntax checking disabled, then request a handoff naming the opening snapshot. The recipient receives the edited workspace despite the packet naming the earlier snapshot."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/engine/patch/files.rs",
+        "line": 284,
+        "defect": "Rollback accepts any file containing the candidate bytes. Undo does not retain the installed file identity, and check_same compares the current file against metadata obtained during rollback itself. A replacement with identical bytes can consequently be overwritten or deleted.",
+        "trigger": "After place succeeds, another writer replaces the candidate with a different inode containing identical bytes and different permissions. A subsequent syntax rejection or failed journal publication restores the original over that replacement, or unlinks it when the edit created the file."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/engine/court.rs",
+        "line": 81,
+        "defect": "The decorated pytest summary pattern accepts arbitrary text before and after the passed count. This allows unrelated diagnostic output to satisfy the minimum executed tests requirement.",
+        "trigger": "Configure min_executed_tests as 5 and use a successful verifier whose only output is '===== build checks, 5 passed, no tests collected in 0.1s ====='. The parser reports five executions and the minimum test gate succeeds when the remaining Court checks pass."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/engine/vms.rs",
+        "line": 834,
+        "defect": "A historical fork replaces the starting log head with the snapshot head while retaining the live request parent as its execution parent. The flight index consequently inherits the opening workspace from a potentially unrelated root execution, producing an incorrect baseline for Court workspace change verification.",
+        "trigger": "Create two root VMs with different initial trees under the same task and agent in a mode permitting forks. Fork VM A using VM B's opening snapshot, then submit the unchanged child workspace. The nonempty workspace change check compares B's tree with A's opening tree and can succeed without any edit to the imported workspace."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/dir_backend.rs",
+        "line": 431,
+        "defect": "The directory backend returns truncated process streams without setting Watcher.output_gap. The flight recorder therefore records an ordinary command result and verified_source accepts the recording as complete despite the missing output.",
+        "trigger": "Run a successful directory backend command producing 1048577 stdout bytes. Process capture retains 1048576 bytes and the tap records the full length, but the signed flight contains only the prefix and no incomplete recording marker."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/linux_backend.rs",
+        "line": 604,
+        "defect": "The last deadline check before charging precedes checkpoint retirement, which performs synchronous filesystem operations. An expired task can still be charged because ledger authorization checks the grant expiry independently of the task deadline.",
+        "trigger": "Resume a parked Linux worker with a task deadline earlier than its grant expiry. Let checkpoint retirement cross the task deadline after check_start succeeds. Authorization charges the request even though the remaining execution time is zero."
+      },
+      {
+        "severity": "P1",
+        "file": "crates/ivm-server/src/engine/recovery.rs",
+        "line": 104,
+        "defect": "Startup changes interrupted delegations from Firing to Unknown without waking executions suspended on those operations. Operator resolution also omits the wake transition, leaving a surviving execution suspended on a terminal operation.",
+        "trigger": "Suspend a persistent Linux execution with wake_on naming a delegation currently in Firing, then restart before the remote response arrives. Resolve the recovered Unknown operation as Abandon. The execution remains suspended with wake_on pointing to the discarded operation and its task remains Waiting."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/engine/reuse.rs",
+        "line": 68,
+        "defect": "The reuse assumptions digest omits the Linux worker's separately seeded dependency tree. The workspace digest covers only the workspace directory and environment_digest covers only the kernel and initramfs, so changed dependencies are reported as matching starting conditions.",
+        "trigger": "Produce an eligible verdict with a Linux dependency source, then create another experience reuse task with the same owner, worker, objective, constraints, workspace and verifier but different dependency contents. The earlier atom is selected without detecting dependency drift."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/engine/tasks.rs",
+        "line": 512,
+        "defect": "Schedule creation scrubs objectives and constraints without preserving whether redaction occurred. Scheduled registration subsequently treats the already scrubbed prompt as unredacted, defeating the reuse exclusion for incomplete prompt inputs.",
+        "trigger": "Create two schedules whose objectives differ only by equal length email addresses. Both objectives become the same masked string. With otherwise matching inputs and an eligible verdict from the first occurrence, an experience reuse claim for the second can select that verdict."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/engine/tasks.rs",
+        "line": 276,
+        "defect": "Registration accepts Resume as the mode of a fresh task and reserves its grant, but the ordinary claim path skips every such task. The checkpoint claim path cannot activate it because registration creates no checkpoint.",
+        "trigger": "Register a new task with reuse_mode set to resume and no deadline. Both a default claim and an explicit resume claim return no task, leaving the queued task and its reserved budget stranded until an override or cancellation."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/engine/model.rs",
+        "line": 376,
+        "defect": "Snapshot provenance is keyed only by snapshot identifier, task and agent. Content addressed directory snapshots from different executions therefore overwrite each other's execution and log head metadata.",
+        "trigger": "Create two directory VMs with identical initial trees under the same registered task and agent, then destroy the second VM without submissions. A handoff of the unchanged first VM naming its opening snapshot is rejected because the surviving snapshot row identifies the second execution."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/lifecycle/export.rs",
+        "line": 141,
+        "defect": "The Court archive reader interprets every trailing specification field as a path or workspace pin. CourtPolicy::specification appends a u32::MAX marker and gate settings when either additional acceptance gate is enabled. The reader interprets the marker as a path length and rejects a valid archive.",
+        "trigger": "Verify an otherwise exportable artifact with min_executed_tests set to 1 or require_nonempty_workspace_diff enabled, then export the recorded data. Archive inspection fails while decoding the extended policy specification."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/lifecycle/export.rs",
+        "line": 205,
+        "defect": "Export verifies every historical experience and receipt using the current signing key. Restore with new keys carries those rows with their original seals, so valid historical records fail export verification after rotation.",
+        "trigger": "Back up a control plane containing a sealed experience, restore it with new keys, initialize its runtime record and attempt an offline export. Verification of the carried experience fails even though the restore drill can verify it under its original key."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/adapter/a2a.rs",
+        "line": 60,
+        "defect": "An empty text string counts as artifact content. A completed task with an empty text artifact consequently produces an empty submission and suppresses the usable status message fallback.",
+        "trigger": "Receive a completed task containing one artifact with parts [{\"kind\":\"text\",\"text\":\"\"}] and a status message containing '42'. news_of returns an empty artifact instead of the status message."
+      },
+      {
+        "severity": "P2",
+        "file": "crates/ivm-server/src/engine/patch/text.rs",
+        "line": 167,
+        "defect": "clip retains up to max bytes and then appends a three byte UTF-8 ellipsis, exceeding the configured output limit.",
+        "trigger": "Pass a syntax diagnostic containing 16385 ASCII bytes to the 16384 byte clipping path. The returned diagnostic contains 16387 bytes. The same excess occurs when clipping long excerpt lines."
       }
     ],
     "not_covered": []

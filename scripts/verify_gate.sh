@@ -24,6 +24,7 @@ done
 # This gate signs its artifacts in place. Never rewrite another worktree's
 # binaries through an inherited Cargo target directory.
 export CARGO_TARGET_DIR="$ROOT/target"
+mkdir -p "$CARGO_TARGET_DIR"
 # Keep retained allocator regions stable across core counts without changing endurance bounds.
 export MallocSpaceEfficient=1
 # First-run Miri setup creates a temporary Cargo project. Keep it outside this workspace.
@@ -39,6 +40,8 @@ fi
 
 python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_portability.py"
 python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_dev_rootfs.py"
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_ivm_viewer_extension.py"
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_ivm_experience_contract.py"
 
 # Share the discovery tests' marker check. A partial private tree must fail validation.
 private_inputs=$(python3 -B - <<'PYTHON'
@@ -142,14 +145,14 @@ sign_binary() {
 }
 court=$(cat "$work/artifacts.court")
 ivm="$CARGO_TARGET_DIR/debug/ivm"
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_formal_gates.py"
+# Includes the signed scripts/run_comparative_eval.py pair and host control.
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_comparative_eval.py"
 for helper in "$ivm" "$court"; do
   sign_binary "$helper"
   codesign --verify --strict "$helper"
 done
 shasum -a 256 "$ivm" "$court" > "$work/helpers.sha256"
-python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_formal_gates.py"
-# Includes the signed scripts/run_comparative_eval.py pair and host control.
-python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_comparative_eval.py"
 
 echo "[verify_gate] 5. Signing and running ${#TEST_BINS[@]} test binaries on hardware..."
 # Records of an earlier run, which may have been of other tests or have stopped halfway, must

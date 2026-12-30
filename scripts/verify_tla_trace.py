@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 MODEL = ROOT / "specs/tla/SpineTwoLogDoneGate"
 SCHEMA = "incierge-vm.spine.v2"
 ZERO = "0" * 64
@@ -327,7 +328,7 @@ def check_trace(path):
     if deployed:
         state.check_hot(spine / "hot.sqlite", (seq - 1, prev))
         state.check_blobs(control / "cas/blobs")
-        binary = os.environ.get("IVM_BIN", ROOT / "target/debug/ivm")
+        binary = os.environ.get("IVM_BIN", TARGET / "debug/ivm")
         result = subprocess.run([binary, "doctor", ledger], capture_output=True, text=True)
         require(result.returncode == 0, "signed history verification failed")
         history = json.loads(result.stdout)["checks"]["log_from_the_beginning"]
@@ -353,9 +354,9 @@ def models(source):
 
 def tlc(jar):
     require(jar and Path(jar).is_file() and shutil.which("java"), "missing TLC runtime or IVM_TLA2TOOLS_JAR")
-    (ROOT / "target").mkdir(exist_ok=True)
+    TARGET.mkdir(parents=True, exist_ok=True)
     for mutant, text in models(MODEL.with_suffix(".tla").read_text()):
-        with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+        with tempfile.TemporaryDirectory(dir=TARGET) as work:
             path = Path(work) / MODEL.name
             path.with_suffix(".tla").write_text(text)
             shutil.copyfile(MODEL.with_suffix(".cfg"), path.with_suffix(".cfg"))

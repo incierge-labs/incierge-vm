@@ -53,6 +53,26 @@ fn over_budget_rebuild_requires_a_fresh_replay() {
 }
 
 #[test]
+fn a_duplicate_descriptor_does_not_extend_the_writer_lock() {
+    let (_dir, writer) = spine();
+    let dir = writer.dir().to_owned();
+    // A child between fork and exec can still hold the same open file description.
+    let duplicate = writer._lock.0.try_clone().unwrap();
+    let assert_in_use = || {
+        let error = Spine::open(&dir).err().unwrap();
+        assert!(error.0.contains("in use by another process"), "{error}");
+    };
+    assert_in_use();
+    drop(writer);
+
+    let successor = Spine::open(&dir).unwrap();
+    drop(duplicate);
+    assert_in_use();
+    drop(successor);
+    Spine::open(&dir).unwrap();
+}
+
+#[test]
 fn state_survives_reopening_and_the_index_agrees() {
     let (_dir, spine) = spine();
     // Includes what JSON libraries like to get wrong.
@@ -245,24 +265,19 @@ fn missing_parts_are_not_taken_for_a_new_spine() {
 }
 
 #[test]
-fn a_record_torn_by_a_crash_is_set_aside_and_reported() {
-    let torn = br#"{"record":{"seq":4,"prev"#;
-    let (_dir, spine) = reopened(|dir| {
-        let path = dir.join("cold/000001.jsonl");
-        // Never acknowledged, so the index does not have it either.
-        let mut file = OpenOptions::new().append(true).open(path).unwrap();
-        file.write_all(torn).unwrap();
-    })
-    .unwrap();
-    assert_eq!(get(&spine, "n"), Some(json!(2)));
-    let report: cold::Torn = spine.get("recovery", "torn_record").unwrap().unwrap();
-    assert_eq!(report.after_seq, 3);
-    assert_eq!(report.bytes, torn.len() as u64);
-    assert_eq!(report.sha256, Sha256Digest::of(torn));
-    let saved = spine.dir().join(format!("torn-{}", report.sha256));
-    assert_eq!(fs::read(saved).unwrap().as_slice(), torn);
-    put(&spine, "n", json!(4));
-    assert_eq!(verify_history(spine.dir()).unwrap(), spine.head());
+fn a_record_torn_by_a_crash_blocks_open_without_truncating_the_log() {
+    let (_dir, spine) = spine();
+    put(&spine, "n", json!(2));
+    let dir = spine.dir().to_owned();
+    let path = segment(&spine, 1);
+    drop(spine);
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(br#"{"record":{"seq":2,"prev"#).unwrap();
+    drop(file);
+    let torn = fs::read(&path).unwrap();
+    assert!(Spine::open(&dir).err().unwrap().0.contains("torn"));
+    assert!(verify_history(&dir).is_err());
+    assert_eq!(fs::read(path).unwrap(), torn);
 }
 
 #[test]

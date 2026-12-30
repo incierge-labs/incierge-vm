@@ -138,6 +138,8 @@ impl Lab {
 
     pub fn spec(&self, grant: &str) -> VmSpec {
         VmSpec {
+            dependency_source: None,
+            strip_git_future_history: false,
             id: VmId::mint(),
             grant_jti: grant.into(),
             source: Some(self.dir.path().join("project")),

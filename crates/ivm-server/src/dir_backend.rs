@@ -130,6 +130,7 @@ impl DirBackend {
         &self,
         identity: BranchIdentity,
         source: Option<&Path>,
+        strip_history: bool,
         origin: Value,
     ) -> Result<(), BackendError> {
         let _running = self.gate.enter()?;
@@ -152,11 +153,18 @@ impl DirBackend {
         let built = match source {
             Some(source) => tree::copy(source, &path),
             None => fs::create_dir(&path),
-        };
+        }
+        .map_err(BackendError::from)
+        .and_then(|()| {
+            if strip_history {
+                state::strip_git_future_history(&path)?;
+            }
+            Ok(())
+        });
         if let Err(e) = built {
             lock(&self.vms).remove(&id);
             let _ = tree::remove(&path);
-            return Err(e.into());
+            return Err(e);
         }
         slot.record(TapEventKind::Lifecycle, origin);
         *workspace = Some(path);
@@ -178,6 +186,11 @@ impl DirBackend {
 
 impl SandboxBackend for DirBackend {
     fn create(&self, spec: &VmSpec) -> Result<(), BackendError> {
+        if spec.dependency_source.is_some() {
+            return Err(BackendError::InvalidRequest(
+                "dependency_source requires LinuxVmmBackend".into(),
+            ));
+        }
         if spec.vcpus == 0 || spec.memory_bytes == 0 {
             return Err(BackendError::InvalidRequest(
                 "vcpus and memory_bytes must be positive".into(),
@@ -191,6 +204,7 @@ impl SandboxBackend for DirBackend {
         self.build_vm(
             BranchIdentity::root(spec.id.clone()),
             source.as_deref(),
+            spec.strip_git_future_history,
             json!({"event": "created", "spec": spec}),
         )
     }
@@ -293,6 +307,7 @@ impl SandboxBackend for DirBackend {
             self.build_vm(
                 identity,
                 Some(workspace),
+                false,
                 json!({"event": "forked_from", "request": req}),
             )?;
             parent.record(
@@ -582,6 +597,8 @@ mod tests {
         let backend = DirBackend::new(root.join("state"), ledger).unwrap();
         let id = VmId::mint();
         let spec = VmSpec {
+            dependency_source: None,
+            strip_git_future_history: false,
             id: id.clone(),
             grant_jti: "test".into(),
             vcpus: 1,

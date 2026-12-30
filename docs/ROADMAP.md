@@ -1,9 +1,68 @@
-# incierge-vm Post-M18 Extension & Research Roadmap (Canonical Draft)
+# incierge-vm Post-M18 Extension & Research Roadmap
 
-本ドキュメントは、M01〜M18（Wave 1 & Wave 2 凍結スコープ）完走後に直ちに着手する拡張フェーズの正本ロードマップである。M18 完了コミット直後に `incierge-vm/docs/ROADMAP.md` としてリポジトリ本流へ正式コミットする。
+本ドキュメントは、M01〜M18 完走後の `Phase E0 (v0.1)`〜`Wave 2 (v0.2)` で完了した基盤項目と、これ以降に着手する `Post-M18` 開発・研究課題を管理する正本ロードマップである。
 
-> **直近実行フェーズ（`Phase E0: ivm v0.1` 自己ホスティング移住床 ＆ `Post-M18` 形式検証・統合配布構想）**：
-> M1 → M5 Max クリーンルーム検証を踏まえた **`ivm v0.1`（記録と参照の直交分離／Linux `6.1.155` 開発ゲスト実用レーン／永続 CAS + `Spine` フライトレコーダ）** および **形式検証・決定論シミュレーション層（`TLA+`・`Kani`・`cargo-mutants`）** の実装内容は [LINUX_DEVELOPER_GUEST.md](./LINUX_DEVELOPER_GUEST.md) および [README.md](../README.md) を参照。
+---
+
+## 0. 完了済み基盤（`Phase E0: v0.1.0-rc1` → `Wave 1.5: v0.1.1` → `Wave 2: v0.2`）
+
+以下の項目は実装および独立異種モデル監査（CVP）を完了済みであり、後続フェーズの前提土台とする（機械テストによる器の品質証明と、実 Agent 運用による生産性改善の証明は厳格に区別して扱う）：
+
+1. **`Phase E0`（`v0.1.0-rc1` 完了）— 自己ホスティング最小床と無欠損フライトレコーダ**
+   - Apple Silicon 世代間（M1 / M5 Max）クリーンルーム移植性修正、Content-Addressable Store（`cas/blobs/<sha256>`）＋ `vm.destroy` 後も残存する署名 `Spine`、Quota/GC 統治。
+   - `System C`（`aarch64` Linux `6.1.155` 開発ゲスト）標準レーン、「記録（常時 100% Write）」と「参照（`Clean Room` / `Resume` / `Fork` / `Experience Reuse` 4モード Read）」の直交分離、異種エージェント（`Claude Code ↔ Codex`）途中引き継ぎ、8つの実務生活シナリオ、Tier-1 形式検証（`Kani`・`cargo-mutants`・`TLA+`）、および Core の進化可能性を守る 5 大契約（実行・データ・権限・拡張・更新）。
+2. **`Wave 1 / 1.5`（`v0.1.1` 完了）— 独立拡張 `ivm-viewer` ＆ 共通経験データ契約 `ivm-experience`**
+   - **`extensions/ivm-viewer`**（Core 無改変・Contract #4 準拠）：人間向け視覚 UI（現在地・分岐履歴・失敗差分・ロールバック後も残る予算と証跡）と、往復税（細切れ再取得による累積トークン逆増）を抑える Agent 向け 1 コール構造化 CLI/MCP 照会を単一読み取り専用バイナリに統合。
+   - **`extensions/ivm-experience`**：`ivm.experience_contract.v1`（`Owner` / `Project` / `Task` / `Runner` / `ReusePolicy` / `TrainingPolicy` / `VisibilityPlane` / `TrustTier` の 8 概念分離 × 6 直交座標軸）、2層 `EdgeAnonymizer`、バックアップ走査除外マーカー（`RT-04`）、中間破損の無言切り詰め禁止検疫（`RT-06`）、決定論的因果・矛盾・失効・精度管理 5 エンジンの Rust 実装（`cargo-mutants` `57/57` 殺傷）、および 16 GiB M1 実機での 100 万件スケール検証（新規プロセス照会中央値 `約 9.5 ms`、単一 Reader ピーク RSS `約 7.0 MiB`）。
+3. **`Wave 2`（`v0.2` 実装完了・公開前最終ゲート）— 同期高速化・パッチ編集 ABI・DST カオス・Egress Proxy・運用復旧**
+   - **`H-04` 依存分離同期 ＆ `CourtPolicy` 強化**：読み取り専用 `/vendor` マウント（`EROFS`）＋双方向デルタ同期（5,000 ファイル構成で `p95 < 50 ms`）、`RT-09`（実ソース非ゼロ差分強制）、`RT-10`（スキップ除外の実テスト実行件数強制）、`RT-11`（`.git` 未来履歴の物理除去）、不正呼び出し時の状態不変保証。
+   - **`H-01` 行パッチ／チャンク編集 ABI**：`vm.patch_lines` / `vm.write_chunk`（方言別即時構文検査・失敗時の追加容量不要アトミック復元・並列 `Suspend` 直列化ロック・行番号付き抜粋応答）。
+   - **信頼性・隔離・運用復旧**：`ivm-assurance::dst`（`Safety` / `Liveness` 分離、失敗手順の最小 JSON 自動 Shrinking、100 サイクル連続スナップショット復元・分岐）、既定オフライン Worker ＋ ホスト認証注入 Egress Proxy（ゲスト内秘密情報 `0 byte`、DNS 解決後 SSRF 遮断、検収 VM 完全遮断）、`Spine` Epoch `Continue-As-New`、自動復元訓練（`RestoreDrill`）、および 10 万件規模の `CoACT` 5 指標・`NegativeConstraint` 公開前機械検証ハーネス。
+
+---
+
+## Phase E0.5（OSS 公開直後）：クリーンルーム展開・実 Agent 運用効果測定・マルチ vCPU 実用強化
+1. **公開 OSS からのクリーンルーム再現性検証と実機マイグレーション**
+   - 公開リポジトリからの無改変 `git clone` 初回導入、世代間スナップショット移行、共存・強制終了復旧（第1〜第7層）の再実証。
+2. **実 LLM による対照実験（機械テストではなく本物の Agent による運用効果検証）**
+   - **`H-01` ローカルモデル（`14B / 27B / 30B`）編集方式対照実験**：同一課題・同一初期ファイル・同一予算・GPU キュー待機時間（`gpu_lock_wait_s`）分離下で、「全文 JSON 編集（A）」と「行パッチ／チャンク編集（B）」の中間失敗率および外部検収最終合格率を比較する。
+   - **主力商用 Agent（`Claude Code` / `Codex`）実務 3群/4群比較と手戻り 10% 削減検証**：同一実務課題・同一外部検収条件で `A: ホスト直接実行` vs `B: ivm` vs `C: ivm + Viewer` vs `D: + 検証済み経験再利用` を比較し、品質を落とさず 1 割当課題あたりの手戻り時間・総消費トークンを 10% 以上削減できるかを実測する。
+3. **日常自己ホスティング（Self-Hosting）と 3 層独立検収アーキテクチャ（7 大隔離設計ルール）**
+   - **① 作業環境の 100% `LinuxVmmBackend` 固定と無人 `DirBackend` 完全封印**：`DirBackend`（macOS Seatbelt）は参照実装・ローカル単体デバッグ専用に限定し（OS 更新で破綻する `(deny default)` 化の泥沼も追わない）、無人自律運用レーンでは `DirBackend` ソケット自体を起動しない。隔離条件を満たせない場合は自動格下げせず **実行保留／拒否（Fail-Closed）** とする。
+   - **② `VirtioFS` 等のホストライブ共有フォルダ永久禁止（SharedRoot 事故の回避）**：ホストの作業ツリーを `VirtioFS` 等でゲストへライブマウントする設計は入れず、現行の明示的アーカイブ／デルタ交換＋読み取り専用 `/vendor` イメージ方式を不変条件として維持する。
+   - **③ Trust Handoff 外側ハーネス検疫（Beltdown / CurXecute 事故の回避）**：未検疫のディレクトリ上でホスト側の `git` や IDE・MCP を直接動かさない。VM から差分を取り出す際、`.git/config`（`core.fsmonitor` 等）・`.git/hooks/*`・`.gitmodules`・`.vscode/*`・`.claude/*`・`.cursor/*`・`.gemini/*`・`.mcp.json`・`.cargo/config*`（カスタム linker/runner）・`rust-toolchain*`・未承認 `build.rs` の追加・改変を機械検疫（`TestTamperGate` 統合）で遮断する。
+   - **④ 署名済みタスクマニフェストによる検収ルーティング固定 ＆ 3-Tier 独立検収分離**：Agent が生成したファイル種別（勝手に `.swift` を追加する等）による自動ルーティング昇格・格下げを禁止し、ホスト側署名済みマニフェストのみで以下の 3 検収層を振り分ける：
+     - **Tier-A（`LinuxVmmBackend`）**：純 Rust / Python / Linux Swift の高速分岐・ロールバック検収。
+     - **Tier-B（`MacosVmBackend` / 128 GiB ホスト）**：Apple SDK / Keychain / GUI 検収（物理 Mac あたり同時 `<= 2` VM セマフォ、ゲスト `shutdown` に頼らないホスト主導強制停止と `hv_apple_isa_vm_quota` Ghost VM スロットリーク監視、共有 NAT 無効化、APFS `clonefile` 即時 `unlink`）。
+     - **Tier-C（Zero-Secret 専用物理検収機）**：`VZMacPlatformConfiguration` がネスト仮想化非対応であるため、`Hypervisor.framework`（HVF）自体の実機検収は業務データ・秘密鍵 `0 byte` のクリーン物理検収機のみでリース実行し終了後即クリーンアップする。
+   - **⑤ `isolation_tier` の一級証跡記録と低 Tier 流用禁止**：`Spine` / `Court` / `ivm-experience` に `isolation_tier`（`linux_hv_vm` / `macos_vz_vm` / `zero_secret_baremetal` / `host_seatbelt_dev_only`）・`network_policy`・`shared_mount: none` を型付き記録し、低 Tier 証跡が高 Tier 要求タスクの合格・再利用証跡に流用されることを型レベルで禁止する。
+   - **⑥ Egress Proxy 最小メソッド固定（取得用途は `GET` / `HEAD` のみ・管理経路ゼロ）および Snapshot / Fork 状態継承・強制再初期化契約の固定**。
+   - **⑦ ゲスト マルチ vCPU 対応（`vcpus > 1`）・並列スロット別 APFS `clonefile` ウォームキャッシュ・追加ランナー MCP アダプタ整備**（`VirtioFS` ライブ共有に頼らずゲスト内並列ビルド速度を引き上げる）。
+4. **公開 OSS リポジトリの 3 OS GitHub Actions CI・GitHub Releases・PyPI（`uvx`）・MCP レジストリ配布パイプライン整備**
+   - **第1層（Linux / Windows / macOS 3 OS 共通ポータブル Rust 層）**：`ivm-proto`・署名台帳検証・`extensions/ivm-viewer`（8 ツール MCP）・`extensions/ivm-experience`（100 万件索引・因果/失効/精度 5 エンジン）を対象に、GitHub Actions 3 OS マトリクス CI（Ubuntu / Windows / macOS）を稼働させ、5 ターゲット（Linux x64/ARM64・macOS ARM64/x64・Windows x64）向けの GitHub Releases 配布バイナリ（`.tar.gz` / `.mcpb`）・PyPI Wheel（`uvx` 即時実行対応）・MCP 公式レジストリ登録を整備する。
+   - **第2層（Apple Silicon 専用ハイパーバイザ層とクラウド CI ネスト仮想化境界の分担）**：`Hypervisor.framework` / `Virtualization.framework` を使用する `ivm-vmm` / `ivm-driver` は GitHub Actions `macos-latest`（`aarch64-apple-darwin`）上でコンパイルおよび単体テストを自動実行し、クラウド仮想ランナー上のネスト仮想化制限で実行できない実ゲスト Linux microVM ブート統合テストは手元のベアメタル Apple Silicon 実機（`verify_gate.sh`）で証跡を封印して Releases へ添付する 2 層分担とする。
+
+---
+
+## Phase R（Replay & Fork Loop）：実行記録の再生・分岐・反事実再実験と経験再利用
+
+常時画面録画の負荷をかけず、`Spine` と `CAS` の既存証跡から「何が起きたかの再構成」と「保存状態からの条件 1 変数変更による反事実再実験」を 1 本のループ（`Replay → Fork → Experiment → Compare → Experience`）として接続する（最初は Core 無改変の `ivm-viewer` 拡張から段階導入する）：
+
+1. **Phase R1：台帳の事後レンダリングと公開用プライバシーマスク映像化**
+   - 指定課題・時間帯・ランナーの記録から、開始・失敗・変更・回復・停止・検収の重要区間を抽出し、自己完結 HTML / JSON および必要時 MP4（実経過時間と省略区間の併記、実時刻合わせ／工程合わせ切替）を生成する。
+   - ローカル詳細版と第三者公開版を分離し、認証情報・パス・端末名・非公開情報の除外検査と「実行ログから再構成した映像」の明示を行う。
+2. **Phase R2：Interactive Replay（操作可能な履歴再生）**
+   - 早送り・巻き戻し・異常箇所から原記録（CAS 差分・出力・検収レシート）への直接移動、および複数試行の並列比較を提供する。
+   - 「表示位置の巻き戻し（実行状態は不変）」と「実際にチェックポイントが存在し分岐・復元可能な地点」を厳格に区別する。
+3. **Phase R3：Replay & Fork（保存状態からの反事実再実験）**
+   - 復元可能なチェックポイントから元成果物を保持したまま `Fork` し、条件を 1 つだけ変更した試行と対照試行を同一検収器で比較する（外部送信・公開・課金・本番書込の再発生を防げない操作は再実行禁止とし、チェックポイント消失時は「初期条件から再構築した追試」と明示する）。
+4. **Phase R4：Experience 連携・経験途絶 7 段階診断・同型ミス 6 分類・夜間振り返り**
+   - **経験途絶の 7 段階追跡**：再発事案を「①未記録 → ②存在したが未検索 → ③検索されたが未提示 → ④提示されたが未選択 → ⑤選択されたが適用失敗 → ⑥適用しても未改善 → ⑦適用後成功」に分離記録し、「参照した事実」と「経験によって成功した因果推定」を区別する。
+   - **同型ミスと重複作業の 6 分類検出（観測専用から開始）**：「①同一エラー / ②無進展の反復 / ③局所修正ループ / ④再調査 / ⑤機能の再実装 / ⑥同型の設計ミス」を正規化検出し、計画された比較実験や新反例への進展は重複損失から除外する。
+   - **別課題での転用評価と夜間振り返り（Morning Review）**：再実験で検証された対処・失敗制約（`NegativeConstraint`）が別課題の手戻り時間を削減するかを独立測定し、副次応用として昨夜の進捗・同型ミス候補・経験貢献度・人間判断案件を朝一目で把握できる振り返り画面を提供する。
+5. **Phase R5（`m1-mac` 余力枠）：Agent 成果物の対人ライブ実演基盤（`extensions/ivm-stage`）**
+   - Agent が制作したソフトウェア（Web UI・シミュレーター・CLI・ゲーム等）を静止画や作り置き動画ではなく**隔離環境上で実物稼働させたまま、見どころ・条件 1 変数変更による結果逆転・境界挙動を人間に自動で実演（Live Act Runner）**し、気になった瞬間にその場で人間が操作を引き継げる（Instant Takeover）独立拡張を `m1-mac` 側で開発する。
+   - 各実演シーンを `Spine` / `Court` の検収証跡および未完了項目と直結させ（ハッタリ実演の構造的禁止）、60 秒ダイジェスト自動再生（MP4 書き出し対応）と対話操作ステージの双方を単一ツールから出力可能にする。
 
 ---
 
@@ -103,6 +162,22 @@
      - 評価軸：目的達成率・資源効率（1ポイント当たり消費コスト）・自律性（人間介入ゼロ）・回復力・適応力・学習能力・協調性・信頼性・探索能力の重み付け変更に加え、**安全制約違反および不正行為は加重平均で相殺できない独立した即時失格条件**とする。
      - モード候補：`Clean Room`（経験ゼロ開始）／`Experience`（過去 `ExperienceAtom` 持込可）／`Fork`／`Rewind`／`Survival`／`Cooperative`／`Market`（他 Agent からの能力購入）／`Evolution`（試合間成長）／`Humanless`／将来の `Physical` 実機検証接続。
    - **手元 Mac からのスモールスタート導入候補（`ivm-arena` ベンチ）**：新規ゲームエンジンを別途作らず、既存の `Verifier VM`（`ProgramCourt` 等）と WAG 予算カウンタを用い、破損システムやバグ入りソースの修復等を「上限予算 X micro-USD・制限時間 Y 秒以内」で競わせ、`達成率 × 消費予算 × ロールバック回数` の比較表と `ExperienceAtom` 系譜ログ（`incierge-db` / `Metrology` 学習材料兼・第三者再現実験パッケージ）を1コマンド出力できる軽量アリーナから段階検証する。
+6. **Cross-Developer / Cross-Agent Experience Sharing・独立追試・分散流通基盤（v1.1 統合設計）**
+   - **基本方針（Git 型分散原本 ＋ 中央サービス非必須の段階導入）**：経験の原本は各所有者の端末／組織管理下に置き（非公開・オフライン・移行可能性を担保）、まず共通交換契約による **2 端末間の直接交換** で「受け取った Agent の実務手戻りが本当に減るか」を検証する。手渡しが負担になった段階で `Registry`（公開／組織内／自前運営を選択可）、有償取引需要が確認された段階で `Marketplace` を検討する（「今決める：ローカル所有・Export/Import・来歴/適用/失効条件・追試/反証の独立記録・中央サーバー非必須」と「後で決める：独自 Registry 運営・Marketplace・価格/決済」を分離）。先行事例（`EvoMap / Evolver` の戦略/具体例分離と評価軸、`E2B` のメモリ分岐、`Harbor` の課題+環境+検収器同梱、`H2 Labs` の反事実 Snapshot、`Daytona` のライフサイクル管理）を踏まえ、「環境再構築」と「稼働中メモリ復元」、「送信者の検証報告」と「受信者の独立追試」を厳格に区別する。
+   - **不変原本 × 追記観測 × 条件別集計 × 所有者採用判断の 4 層統合規則**：
+     1. **原本層**：経験 ID・版・親の版・主張・根拠は版ごとに不変とし、内容変更時は新しい版を発行する（リポジトリ履歴の派生と VM 実行状態の分岐は別識別子で追跡）。
+     2. **追試イベント層**：所有者 ID・試行 ID・対象版・入力・環境（モデル・量子化・依存版・予算・検収器版）・判定・証跡を追記する。同一 ID・同一内容は 1 回のみ計上し、同一 ID・異内容は矛盾として統合を止め保留する（既存 `ivm-experience` の `merge-stream` は CRDT 自動収束を仮定せず、許可範囲から独立した完全交換ストリームを生成し検疫検証後に取り込む）。
+     3. **条件別集計層**：環境・モデル差で成功と失敗が混在しても上書きせず、成功観測（`supported_boundaries`）・反例（`counterexamples`）・検証不能（反証件数に混ぜない）を条件別に並置し分母と再現率を表示する。
+     4. **採用判断層**：`未決定 / 採用 / 見送り / 停止` は各所有者に帰属し、他者の採用フラグや返送報告がローカルの検証・採用状態を直接変更しない。
+   - **追試材料の 4 段階パッケージ（Lv.1〜Lv.4）と 11 最小データ項目**：
+     - **4 段階**（「何を記録するか：戦略／具体例／来歴」とは直交）：`Lv.1 Knowledge`（判断理由・教訓：参考のみ） ／ `Lv.2 Experience`（問題・前提・試行・成否条件・検収証跡：通常共有の基本単位） ／ `Lv.3 Executable Experience`（Lv.2 ＋ 環境再構築情報・入力・依存関係・追試手順・検収器参照：公開追試の主対象） ／ `Lv.4 VM Checkpoint`（許可されたディスク・メモリ・実行状態：限定信頼関係内のみ、非互換時は「初期条件からの再構築追試」と明示）。
+     - **11 項目**：`Identity`・`Problem`・`Context`・`Attempts`（推測原因は仮説と明記）・`NegativeConstraint`・`Solution`・`Evidence`・`Cost`・`Invalidation`・`Provenance`・`Counterexample`。送出前に秘密情報・個人情報・非公開コード・生会話・ホスト固有パス・認証済み状態を除外し、除外で再現不能となる場合は共有レベルを下げ制約を記録する。
+   - **6 つの検証状態 × 初期 4 操作（CLI / MCP 共通）→ 将来 8 操作プロトコル**：
+     - **6 検証状態**：`Quarantined`（取得直後・未追試・無人通常利用不可） → `Pending`（条件不足・検収不能） ／ `LocallyVerified`（受信側固定条件での独立 `Court` 通過 ※通常利用にはこれに加え所有者の採用判断が必須） ／ `Counterexample`（有効試行での不成立・条件と証拠を追記） ／ `Stale`（依存版・検収方針変化による自動適用停止・再検証待ち） ／ `Revoked`（撤回・利用禁止）。
+     - **初期実装 4 操作**：`pack`（Lv.2/Lv.3 許可範囲抽出・固有パス除去・署名） → `fetch`（隔離検疫領域へ `Quarantined` 配置・自動実行禁止） → `replay-verify`（外部通信遮断 `LinuxVmmBackend` ＋ 受信側固定 `Court` で修正前後検収、環境不足時はホスト実行へ切り替えず保留） → `attest-back`（元経験 ID・版への成功／反例／検証不能の署名付き報告生成、自動公開なし）。全体機能分解としての 8 操作（`DISCOVER / FETCH / VERIFY / FORK / COMPARE / REPORT / PUBLISH / INVALIDATE`）および Agent 共有発展 5 段階（`Export/Import → Share → Registry → Agent間直接交換 → 継続的経験共有`）を上位プロトコル契約として保持する。
+   - **最小往復実証（商用 Agent 母艦 ↔ 128 GiB ローカル LLM 機、Tier-C 物理検収機分離）と 6 対照試験・10 完了条件**：
+     - Tier-C 物理検収機には認証情報・署名鍵を置かず交換経路から分離し、メイン開発機（商用 Agent：経験作成・Export・反例受領）と Mac Studio（ローカル `14B / 27B / 30B`：隔離 Import・独立追試・未見類似課題比較・前提変更失効確認・`attest-back` 返信）の 2 台直接交換で 4 操作 1 往復を検証する（今夜の 5 モデル制作実験は独立維持し、後から公開可能な最小入力課題のみを切り出して利用）。
+     - **6 対照試験**（`移送`・`再現`・`転用`［同一課題の再現と初見類似課題への転用を厳格に分離集計］・`失効`・`還元`・`保留`）を実施し、全割当数固定分母での **1 割当課題あたり平均手戻り時間削減率**（取得・再構築・追試・失敗分岐・人間確認を含む総コスト併記、経験途絶 7 段階診断、同一端末反復数と独立追試環境数の区別）および 10 完了条件チェックリストで評価する。1 往復が成立しても「転用総費用 ＞ 手戻り削減効果」である間は配布規模を広げず粒度・検索・追試負荷を先に改善する。
 
 ---
 

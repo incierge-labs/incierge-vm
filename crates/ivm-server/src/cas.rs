@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 mod index;
@@ -172,12 +172,30 @@ fn bytes_to_reclaim(used: u64, quota: u64) -> u64 {
     used.saturating_sub(quota)
 }
 
+/// Cross-process readers do not hold the Spine writer. Keep a shared
+/// directory lock from pin lookup through the final digest check. Neither
+/// backups nor readers may re-enter the writer while holding this guard.
+pub(crate) fn reader_guard(dir: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    file.lock_shared()?;
+    Ok(file)
+}
+
+fn parent(path: &Path) -> Refusable<&Path> {
+    path.parent()
+        .ok_or_else(|| ActionableRefusal::unmeasurable("CAS path has no parent"))
+}
+
 impl Cas {
     pub fn open(root: PathBuf, max: u64, secrets: Vec<Secret>) -> Refusable<Self> {
         let dir = root.join("blobs");
         for path in [&root, &dir] {
             match fs::create_dir(path) {
-                Ok(()) => sync_dir(path.parent().unwrap()).map_err(io_error)?,
+                Ok(()) => sync_dir(parent(path)?).map_err(io_error)?,
                 Err(e)
                     if e.kind() == io::ErrorKind::AlreadyExists
                         && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) => {}
@@ -224,12 +242,12 @@ impl Cas {
         batch.add(role, bytes, media, changed);
     }
 
-    fn open_body(&self, id: Sha256Digest) -> Refusable<File> {
+    fn open_body(dir: &Path, id: Sha256Digest) -> Refusable<File> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.dir.join(id.to_string()))
+            .open(dir.join(id.to_string()))
             .map_err(io_error)?;
         if !file.metadata().map_err(io_error)?.is_file() {
             return Err(ActionableRefusal::unmeasurable("invalid CAS object"));
@@ -238,8 +256,13 @@ impl Cas {
     }
 
     pub fn get(&self, id: Sha256Digest) -> Refusable<Vec<u8>> {
+        let _guard = reader_guard(&self.dir).map_err(io_error)?;
+        Self::read_body(&self.dir, id)
+    }
+
+    pub(crate) fn read_body(dir: &Path, id: Sha256Digest) -> Refusable<Vec<u8>> {
         use std::io::Read;
-        let mut file = self.open_body(id)?;
+        let mut file = Self::open_body(dir, id)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).map_err(io_error)?;
         if Sha256Digest::of(&bytes) != id {
@@ -260,7 +283,7 @@ impl Cas {
         for &id in inventory.keys() {
             use sha2::{Digest, Sha256};
             let mut hash = Sha256::new();
-            io::copy(&mut self.open_body(id)?, &mut hash).map_err(io_error)?;
+            io::copy(&mut Self::open_body(&self.dir, id)?, &mut hash).map_err(io_error)?;
             if Sha256Digest(hash.finalize().into()) != id {
                 return Err(ActionableRefusal::unmeasurable(format!(
                     "CAS digest mismatch for {id}"
@@ -498,6 +521,11 @@ impl Cas {
     }
 
     fn reclaim(&self, plan: &Collection) -> Refusable<()> {
+        if plan.removed.is_empty() {
+            return Ok(());
+        }
+        let guard = File::open(&self.dir).map_err(io_error)?;
+        guard.lock().map_err(io_error)?;
         for id in &plan.removed {
             fs::remove_file(self.dir.join(id.to_string())).map_err(io_error)?;
         }
@@ -505,8 +533,7 @@ impl Cas {
     }
 
     fn stage_body(&self, bytes: &[u8]) -> Refusable<tempfile::TempPath> {
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(self.dir.parent().unwrap()).map_err(io_error)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent(&self.dir)?).map_err(io_error)?;
         tmp.write_all(bytes).map_err(io_error)?;
         tmp.as_file().sync_all().map_err(io_error)?;
         Ok(tmp.into_temp_path())
@@ -623,6 +650,44 @@ mod tests {
     }
 
     #[test]
+    fn collection_waits_for_a_reader_even_after_a_pin_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let spine = Spine::create(dir.path().join("spine")).unwrap();
+        let cas = Cas::open(dir.path().join("cas"), 4096, vec![]).unwrap();
+        let mut batch = Batch::default();
+        cas.capture(&mut batch, "file", b"reading");
+        let id = batch.refs["file"].body.sha256;
+        spine.transact(|tx| cas.publish(tx, &batch)).unwrap();
+        let guard = reader_guard(&cas.dir).unwrap();
+        let contender = File::open(&cas.dir).unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        let (ready, started) = std::sync::mpsc::sync_channel(0);
+        let spine_ref = &spine;
+        let cas_ref = &cas;
+        std::thread::scope(|scope| {
+            let collector = scope.spawn(move || {
+                let (spine, cas) = (spine_ref, cas_ref);
+                spine.transact(|tx| {
+                    let plan = cas.plan(tx, &cas.inventory()?.0, None)?;
+                    assert_eq!(plan.removed, [id]);
+                    ready.send(()).unwrap();
+                    cas.reclaim(&plan)
+                })
+            });
+            started.recv().unwrap();
+            assert_eq!(Cas::read_body(&cas.dir, id).unwrap(), b"reading");
+            assert!(!collector.is_finished());
+            drop(guard);
+            collector.join().unwrap().unwrap();
+        });
+        assert!(!cas.dir.join(id.to_string()).exists());
+        contender.try_lock().unwrap();
+    }
+
+    #[test]
     fn staging_is_private_and_publication_reconciles_changes_under_the_writer() {
         let dir = tempfile::tempdir().unwrap();
         let spine = Spine::create(dir.path().join("spine")).unwrap();
@@ -641,7 +706,14 @@ mod tests {
                 .transact(|tx| cas.publish_staged(tx, &batch, pending))
                 .unwrap();
             assert_eq!(cas.get(id).unwrap(), b"first");
-            assert_eq!(cas.open_body(id).unwrap().metadata().unwrap().ino(), inode);
+            assert_eq!(
+                Cas::open_body(&cas.dir, id)
+                    .unwrap()
+                    .metadata()
+                    .unwrap()
+                    .ino(),
+                inode
+            );
         }
         assert!(!unused.exists());
 

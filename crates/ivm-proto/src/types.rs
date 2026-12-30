@@ -270,6 +270,12 @@ pub struct VmSpec {
     pub memory_bytes: u64,
     /// Workspace tree or disk image to seed the VM from; `None` starts empty.
     pub source: Option<PathBuf>,
+    /// Independent Linux dependency tree, mounted read-only at /vendor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_source: Option<PathBuf>,
+    /// Replace repository history in the private checkout with one root commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strip_git_future_history: bool,
 }
 
 /// Branch a VM into an independent child.
@@ -471,6 +477,24 @@ mod tests {
             Err(InvalidDigest)
         );
         assert_eq!("é".repeat(32).parse::<Sha256Digest>(), Err(InvalidDigest));
+    }
+
+    #[test]
+    fn vm_spec_legacy_wire_and_opt_in_fields() {
+        let legacy = serde_json::json!({"id":"dev","grant_jti":"grant","vcpus":1,"memory_bytes":42,"source":null});
+        let mut spec: VmSpec = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&spec).unwrap(), legacy);
+        spec.dependency_source = Some("/deps".into());
+        spec.strip_git_future_history = true;
+        let mut wire = serde_json::to_value(&spec).unwrap();
+        assert_eq!(wire["dependency_source"], "/deps");
+        assert_eq!(wire["strip_git_future_history"], true);
+        assert_eq!(
+            serde_json::from_value::<VmSpec>(wire.clone()).unwrap(),
+            spec
+        );
+        wire["strip_git_future_history"] = 1.into();
+        assert!(serde_json::from_value::<VmSpec>(wire).is_err());
     }
 
     #[test]

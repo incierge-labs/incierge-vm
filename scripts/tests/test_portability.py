@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Run the real gate preflights without launching the long hardware campaigns."""
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,15 +21,21 @@ def preflight(script, stop):
 
 
 class Portability(unittest.TestCase):
+    def assert_background_rejected(self, command, env):
+        # Non-interactive shells can omit /usr/sbin from PATH.
+        path = os.pathsep.join(p for p in os.get_exec_path(env) if p.rstrip("/") != "/usr/sbin")
+        bg = subprocess.run(["/usr/sbin/taskpolicy", "-b", *command], cwd=ROOT,
+                            env=dict(env, PATH=path), text=True, capture_output=True)
+        self.assertNotEqual(bg.returncode, 0)
+        self.assertIn("Darwin-BG", bg.stderr)
+        self.assertFalse(bg.stdout)
+
     def test_assurance_checks_foreground_before_handling_records(self):
         script = preflight("assurance.sh", "SOURCE=") + "printenv MallocSpaceEfficient\n"
         command = ["bash", "-c", script, ROOT / "scripts" / "assurance.sh"]
         env = dict(os.environ, MallocSpaceEfficient="0")
         self.assertEqual(subprocess.check_output(command, env=env, text=True), "1\n")
-        bg = subprocess.run(["taskpolicy", "-b", *command], env=env, text=True, capture_output=True)
-        self.assertNotEqual(bg.returncode, 0)
-        self.assertIn("Darwin-BG", bg.stderr)
-        self.assertFalse(bg.stdout)
+        self.assert_background_rejected(command, env)
 
     def test_gate_requires_both_controls_and_run_count(self):
         gate = (ROOT / "scripts" / "verify_gate.sh").read_text()
@@ -75,20 +83,51 @@ class Portability(unittest.TestCase):
         self.assertFalse(Path(tmp).exists())
         self.assertEqual(efficient, "1")
         self.assertEqual(Path(target), ROOT / "target")
-        bg = subprocess.run(["taskpolicy", "-b", *command], cwd=ROOT, text=True, capture_output=True)
-        self.assertNotEqual(bg.returncode, 0)
-        self.assertIn("Darwin-BG", bg.stderr)
-        self.assertFalse(bg.stdout)
+        self.assert_background_rejected(command, os.environ)
 
     def test_temporary_cargo_project_does_not_join_the_workspace(self):
-        target = ROOT / "target"
-        target.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=target) as tmp:
-            root = Path(tmp)
+        # Exercise the actual exclusion without creating an in-tree build directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp).resolve()
+            (workspace / "Cargo.toml").write_bytes((ROOT / "Cargo.toml").read_bytes())
+            (workspace / "crates").symlink_to(ROOT / "crates", target_is_directory=True)
+            root = workspace / "target/probe"
+            root.mkdir(parents=True)
             (root / "Cargo.toml").write_text('[package]\nname="probe"\nversion="1.0.0"\n[lib]\npath="lib.rs"\n')
             (root / "lib.rs").touch()
-            metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=root)
+            command = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
+            metadata = subprocess.check_output(command, cwd=root)
             self.assertEqual(Path(json.loads(metadata)["workspace_root"]), root)
+            included = root.rename(workspace / "probe")
+            result = subprocess.run(command, cwd=included, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"workspace.exclude", result.stderr)
+
+    def test_guest_os_links_after_export_directory_disappears(self):
+        target_dir = os.environ.get("CARGO_TARGET_DIR")
+        if target_dir:
+            Path(target_dir).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target_dir) as tmp:
+            root = Path(tmp).resolve()
+            export = root / "export"
+            shutil.copytree(ROOT / "crates/ivm-guest-kernel", export,
+                            ignore=shutil.ignore_patterns("target"))
+            target = root / "shared"
+            build = ["cargo", "build", "--locked", "--offline", "--release",
+                     "--target", "aarch64-unknown-none", "--target-dir", target]
+            subprocess.run([*build, "--bin", "ivm-guest-kernel"], cwd=export, check=True)
+            # Preserve timestamps so Cargo can reuse the first build script's
+            # output, but require a fresh link for a previously unbuilt binary.
+            guest = export.rename(root / "checkout")
+            command = [*build, "--manifest-path", guest / "Cargo.toml", "--bin", "ivm-guest-os"]
+            subprocess.run(command, cwd=root, check=True)
+            image = target / "aarch64-unknown-none/release/ivm-guest-os"
+            self.assertEqual(image.read_bytes()[:4], b"\x7fELF")
+            with (guest / "os.ld").open("a") as script:
+                script.write('\nASSERT(0, "changed guest layout")\n')
+            result = subprocess.run(command, cwd=root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"changed guest layout", result.stderr)
 
     def test_fuzz_ignores_ancestor_target(self):
         # Let Cargo resolve a real standalone package in an inherited build directory.

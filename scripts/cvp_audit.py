@@ -173,7 +173,7 @@ Report ONLY concrete functional bugs in the current code (use `defect` for a pla
 - `P1`: reachable panic/infinite loop, unenforced limit/timeout, persisted state inconsistency, or vacuous test assertion.
 - `P2`: any other concrete functional or error-handling bug.
 
-Do not report style preferences, enhancement ideas, or intentional design choices (single-vCPU per VM, local operator account, synthetic pricing in comparative benchmarks). If the assigned files have no concrete bugs, return `findings: []` and `verdict: "PASS"`.
+Do not report style preferences, enhancement ideas, or intentional design choices (single-vCPU per VM, local operator account, synthetic pricing in comparative benchmarks). Use space-separated English nouns rather than hyphenated short suffixes after words like task, case, diff, or sig. If the assigned files have no concrete bugs, return `findings: []` and `verdict: "PASS"`.
 
 Set `verdict` to `"REJECT"` if `findings` is non-empty, or `"PASS"` if `findings` is empty (`[]`). List every inspected file in `areas_read` and any assigned source directory you could not read in `not_covered`. Output ONLY one JSON object matching:
 {json.dumps(SCHEMA)}
@@ -192,7 +192,7 @@ Report ONLY concrete implementation bugs reproducible from valid or malformed in
 - `P1`: unhandled panic/loop on reachable input, deadline/limit non-enforcement, state corruption, or broken verification assertion that fails to check what it claims.
 - `P2`: any other concrete functional, error-handling, or state-consistency defect (`trigger` states the concrete input or state sequence where the bug manifests).
 
-Do not report stylistic preferences, speculative feature ideas, minor refactoring suggestions, or documented architectural scope choices (single-vCPU per VM, trusted local host operator account, deterministic synthetic pricing in comparative harness experiments). If all previously existed issues in these files are already properly handled, return `findings: []` and `verdict: "PASS"`.
+Do not report stylistic preferences, speculative feature ideas, minor refactoring suggestions, or documented architectural scope choices (single-vCPU per VM, trusted local host operator account, deterministic synthetic pricing in comparative harness experiments). Use space-separated English nouns rather than hyphenated short suffixes after words like task, case, diff, or sig. If all previously existed issues in these files are already properly handled, return `findings: []` and `verdict: "PASS"`.
 
 Set `verdict` to `"REJECT"` if `findings` is non-empty, or `"PASS"` if `findings` is empty (`[]`). List every file/module you inspected in `areas_read` and any assigned source directory you could not inspect in `not_covered`. Output ONLY a single JSON object matching this schema:
 {json.dumps(SCHEMA)}

@@ -5,6 +5,7 @@
 //!
 //! * `tasks`: goals, limits, attempts, schedules.
 //! * `vms`: which execution a VM is on, and who may use it.
+//! * `patch`: edits of single files, without a command.
 //! * `intents`: the 12 operations.
 //! * `effects`: what is done to the outside, exactly once or on hold.
 //! * `views`: what an agent gets to see of all this.
@@ -20,6 +21,7 @@ mod experience;
 mod handoff;
 mod intents;
 pub mod model;
+mod patch;
 mod recorder;
 mod recovery;
 mod reuse;
@@ -46,10 +48,10 @@ use crate::state::now_unix;
 use crate::upgrade::UpgradeReport;
 pub use effects::ResolveEffect;
 use model::*;
-pub(crate) use recovery::check_ledger;
 pub use recovery::{
     RestoreReport, StartReport, check_grants, engage_offline, restore, resume_restore,
 };
+pub(crate) use recovery::{check_ledger, fence_epoch};
 pub use tasks::{RegisterTask, ResolveTask};
 pub use views::Status;
 pub use vms::{NewVm, VmError};
@@ -61,6 +63,7 @@ pub type Refusable<T> = Result<T, ActionableRefusal>;
 pub struct Config {
     pub cas_max_bytes: u64,
     pub flight_retention_ms: u64,
+    pub egress: crate::egress_proxy::EgressProxy,
     pub recording_secrets: Vec<ivm_devices::Secret>,
     pub capabilities: Vec<Arc<dyn Capability>>,
     /// Without one, nothing can be verified, and so nothing can be committed.
@@ -73,6 +76,7 @@ impl Default for Config {
         Self {
             flight_retention_ms: crate::cas::DEFAULT_FLIGHT_RETENTION_MS,
             cas_max_bytes: crate::cas::DEFAULT_MAX_BYTES,
+            egress: Default::default(),
             recording_secrets: Vec::new(),
             capabilities: Vec::new(),
             verifier: None,
@@ -140,6 +144,7 @@ pub struct Engine {
     staged_scratch: Mutex<u64>,
     flight_retention_ms: u64,
     backend: Arc<dyn SandboxBackend>,
+    egress: crate::egress_proxy::EgressProxy,
     capabilities: BTreeMap<CapabilityId, Arc<dyn Capability>>,
     court: Option<CourtRunner>,
     verifier: Option<Arc<dyn Verifier>>,
@@ -166,6 +171,8 @@ pub struct Engine {
     /// Held from the check whether an execution may act until its VM has, so that the VM
     /// is not put on another execution in between. Only of VMs in use.
     vm_locks: Mutex<BTreeMap<VmId, Arc<Mutex<()>>>>,
+    /// Files that are being handed over in chunks. Lost with the daemon, like the VMs.
+    chunks: Mutex<BTreeMap<VmId, patch::Assemblies>>,
     /// Failed creations still awaiting cleanup, and whether the backend VM remains.
     failed_creations: Mutex<BTreeMap<VmId, (TaskId, bool)>>,
     /// For what the backend calls on a thread of its own.
@@ -219,14 +226,19 @@ impl Engine {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(io(e)),
             _ => {}
         }
-        let is_new = fs::read_dir(layout.dir()).map_err(io)?.next().is_none();
-        let spine = if is_new {
-            Spine::create(layout.spine())?
-        } else {
-            // Never falls back to a new one, which would forget everything.
-            Spine::open(layout.spine())?
-        };
-        Ok(spine)
+        for entry in fs::read_dir(layout.dir()).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            // A creator may have stopped before publishing spine/ or still
+            // be working. Leave its private staging directory alone.
+            if entry.file_name().as_encoded_bytes().starts_with(b".spine-")
+                && entry.file_type().map_err(io)?.is_dir()
+            {
+                continue;
+            }
+            // Any other entry requires an existing Spine. Never recreate it.
+            return Ok(Spine::open(layout.spine())?);
+        }
+        Ok(Spine::create(layout.spine())?)
     }
 
     pub(crate) fn with_spine(
@@ -245,12 +257,17 @@ impl Engine {
         let token = operator_token(&layout.operator_token()).map_err(io)?;
         let artifacts = Artifacts::open(layout.artifacts()).map_err(io)?;
         let mut secrets = config.recording_secrets;
+        secrets.extend(config.egress.secrets().cloned());
         if let Ok(secret) = ivm_devices::Secret::new(token.as_bytes()) {
             secrets.push(secret);
         }
         let cas = crate::cas::Cas::open(layout.cas(), config.cas_max_bytes, secrets)?;
         let mut capabilities = BTreeMap::new();
-        for capability in config.capabilities {
+        for capability in config
+            .capabilities
+            .into_iter()
+            .chain(config.egress.capabilities())
+        {
             let info = capability.info();
             let id = info.id;
             // What another agent does cannot be held back until its result is
@@ -274,6 +291,7 @@ impl Engine {
             flight_retention_ms: config.flight_retention_ms,
             backend,
             capabilities,
+            egress: config.egress,
             court: config.court,
             verifier: config.verifier,
             run: random_hex(),
@@ -286,6 +304,7 @@ impl Engine {
             completions: Mutex::default(),
             pending_grants: Mutex::default(),
             vm_locks: Mutex::default(),
+            chunks: Mutex::default(),
             failed_creations: Mutex::default(),
             this: this.clone(),
             operator_sha256: Sha256Digest::of(token.as_bytes()),
@@ -495,18 +514,23 @@ impl Engine {
     pub fn caller(&self, peer: &PeerIdentity, operator_token: Option<&str>) -> Refusable<Caller> {
         let operator = self.is_operator(operator_token)?;
         let bindings = self.spine.list(stream::AGENT)?;
-        Ok(Self::bound_caller(peer, operator, bindings))
+        Self::bound_caller(peer, operator, bindings)
     }
 
-    fn bound_caller(peer: &PeerIdentity, operator: bool, bindings: Vec<AgentBinding>) -> Caller {
+    fn bound_caller(
+        peer: &PeerIdentity,
+        operator: bool,
+        bindings: Vec<AgentBinding>,
+    ) -> Refusable<Caller> {
         let bound = bindings
             .into_iter()
             .find(|b| b.processes.contains(&peer.audit_token_sha256));
         let agent = match bound {
             Some(binding) => binding.agent,
-            None => anonymous(peer.uid),
+            None => AgentId::new(format!("{ANONYMOUS}{}", peer.uid))
+                .map_err(|_| internal("invalid peer identity"))?,
         };
-        Caller { agent, operator }
+        Ok(Caller { agent, operator })
     }
 
     /// Let the process `peer` act as `agent`, for which nobody else can pass then.
@@ -733,14 +757,9 @@ impl Engine {
 }
 
 const ANONYMOUS: &str = "uid-";
-const HOST: &str = "host";
+pub(crate) const HOST: &str = "host";
 /// That can act as the same agent.
 const MAX_PROCESSES: usize = 16;
-
-/// What a process is called that has not registered.
-fn anonymous(uid: u32) -> AgentId {
-    AgentId::new(format!("{ANONYMOUS}{uid}")).expect("it consists of letters and digits")
-}
 
 pub(crate) fn require_operator(caller: &Caller) -> Refusable<()> {
     if caller.operator {
@@ -913,6 +932,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn only_unpublished_spine_directories_allow_initial_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = WagLedger::create(dir.path().join("wag")).unwrap();
+        let layout = Layout::beside(ledger.path());
+        let stage = layout.dir().join(".spine-partial");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("LOCK"), []).unwrap();
+        let other = layout.dir().join("artifacts");
+        fs::create_dir(&other).unwrap();
+        assert!(Engine::open_spine(&layout, &ledger).is_err());
+        assert!(!layout.spine().exists());
+        fs::remove_dir(other).unwrap();
+        let spine = Engine::open_spine(&layout, &ledger).unwrap();
+        spine.transact(|tx| tx.put("test", "value", &1)).unwrap();
+        let head = spine.head();
+        drop(spine);
+        assert_eq!(Engine::open_spine(&layout, &ledger).unwrap().head(), head);
+    }
 
     #[test]
     fn an_operator_token_is_there_completely_or_not_at_all() {

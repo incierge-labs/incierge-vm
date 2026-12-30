@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 pub mod catalog;
+pub mod dst;
 pub mod endurance;
 pub mod harness;
 pub mod resources;
@@ -28,7 +29,10 @@ pub fn repository() -> PathBuf {
 /// Where the last run leaves its records. They are not in the repository: what is there was
 /// copied by `scripts/assurance.sh`.
 pub fn evidence() -> std::io::Result<PathBuf> {
-    let dir = repository().join("target/assurance");
+    let dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repository().join("target"))
+        .join("assurance");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

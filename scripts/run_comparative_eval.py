@@ -18,6 +18,7 @@ import check_release_sync as sync
 import evidence
 
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 ARMS = ("macos_direct", "ivm_clean_room", "ivm_experience_reuse")
 MODES = {ARMS[1]: "clean-room", ARMS[2]: "experience-reuse"}
 VERIFIER = "/usr/bin/cmp"
@@ -275,7 +276,7 @@ def trial(row, ivm, images, initial, wanted):
     attempts = row["attempts"]
     row["status"] = "interrupted"
     try:
-        with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="pair-") as tmp:
+        with tempfile.TemporaryDirectory(dir=TARGET, prefix="pair-") as tmp:
             work = Path(tmp)
             runner = service(work, ivm, images, initial, wanted) if arm in MODES else nullcontext()
             with runner as rpc:
@@ -336,8 +337,8 @@ def run(ivm, images, repetitions, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ivm", type=Path, default=ROOT / "target/debug/ivm")
-    parser.add_argument("--output", type=Path, default=ROOT / "target/comparative.json")
+    parser.add_argument("--ivm", type=Path, default=TARGET / "debug/ivm")
+    parser.add_argument("--output", type=Path, default=TARGET / "comparative.json")
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
     if args.repetitions < 1:

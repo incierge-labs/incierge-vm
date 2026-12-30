@@ -137,6 +137,13 @@ pub trait SandboxBackend: Send + Sync {
         ))
     }
 
+    /// Like [`workspace_root`](Self::workspace_root), for the host to change files there
+    /// under the VM lock. Once this returns, nothing that the backend has saved of the VM
+    /// relies on what the workspace contains.
+    fn edit_workspace(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        self.workspace_root(vm)
+    }
+
     /// Capture the current state of `vm` as an immutable snapshot.
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError>;
 
@@ -241,6 +248,10 @@ impl<T: SandboxBackend + ?Sized> SandboxBackend for Arc<T> {
 
     fn workspace_root(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
         (**self).workspace_root(vm)
+    }
+
+    fn edit_workspace(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
+        (**self).edit_workspace(vm)
     }
 
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {
@@ -379,6 +390,8 @@ mod tests {
         let dyn_arc: Arc<dyn SandboxBackend> = inner.clone();
         let vm = VmId::new("mgmt-1").unwrap();
         let spec = VmSpec {
+            dependency_source: None,
+            strip_git_future_history: false,
             id: vm.clone(),
             grant_jti: "g-1".into(),
             vcpus: 1,

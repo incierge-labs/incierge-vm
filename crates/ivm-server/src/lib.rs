@@ -23,6 +23,7 @@ pub mod capability;
 pub mod cas;
 pub mod client;
 pub mod dir_backend;
+pub mod egress_proxy;
 pub mod engine;
 pub mod jobs;
 pub mod lifecycle;

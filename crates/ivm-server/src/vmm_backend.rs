@@ -741,6 +741,11 @@ impl<'vm> Hardware<'vm> {
         management: Option<std::collections::BTreeMap<String, Destination>>,
         assignment: Option<&Assignment>,
     ) -> Result<(), BackendError> {
+        if spec.dependency_source.is_some() {
+            return Err(BackendError::InvalidRequest(
+                "dependency_source requires LinuxVmmBackend".into(),
+            ));
+        }
         let needed = self.memory_bytes;
         if spec.vcpus != 1 || spec.memory_bytes < needed {
             return Err(BackendError::InvalidRequest(format!(
@@ -764,6 +769,9 @@ impl<'vm> Hardware<'vm> {
         );
         self.boot(&mut machine, &mut tap)?;
         let workspace = self.files.new_workspace(source.as_deref())?;
+        if spec.strip_git_future_history {
+            state::strip_git_future_history(&workspace).inspect_err(|_| abandon(&workspace))?;
+        }
         let devices = mount(
             self,
             assignment,
@@ -1373,6 +1381,8 @@ fn pausing() -> (
     let id = VmId::mint();
     backend
         .create(&VmSpec {
+            dependency_source: None,
+            strip_git_future_history: false,
             id: id.clone(),
             grant_jti: "test".into(),
             vcpus: 1,
@@ -1557,6 +1567,8 @@ fn devices_know_whom_their_machine_works_for() {
     };
     let (made, child) = (VmId::mint(), VmId::mint());
     let spec = VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id: made.clone(),
         grant_jti: "test".into(),
         vcpus: 1,

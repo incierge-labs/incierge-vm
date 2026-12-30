@@ -61,19 +61,19 @@ class Comparison(unittest.TestCase):
         import os
         import subprocess
         root = bench.ROOT
-        (root / "target").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root / "target") as temp:
+        target = bench.TARGET
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target) as temp:
             directory = Path(temp)
             # Keep the signed pair stable across other Cargo invocations.
             binary = directory / "ivm"
-            if not all((root / "target/debug" / name).exists() for name in ("ivm", "ivm-court")):
-                subprocess.run(["cargo", "build", "-p", "ivm-server", "--bins"], cwd=root,
-                               env=dict(os.environ, CARGO_TARGET_DIR=str(root / "target")), check=True)
+            subprocess.run(["cargo", "build", "--locked", "-p", "ivm-server", "--bins"], cwd=root,
+                           env=dict(os.environ, CARGO_TARGET_DIR=str(target)), check=True)
             for name in ("ivm", "ivm-court"):
-                shutil.copy2(root / "target/debug" / name, directory / name)
+                shutil.copy2(target / "debug" / name, directory / name)
                 subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
                                 root / "entitlements.plist", directory / name], check=True)
-            output = root / "target/comparative-gate.json"
+            output = target / "comparative-gate.json"
             subprocess.run([sys.executable, "-B", root / "scripts/run_comparative_eval.py",
                             "--ivm", binary, "--output", output], cwd=root, check=True)
             results = json.loads(output.read_bytes())

@@ -302,12 +302,68 @@ impl Engine {
         Ok(backup::create(&self.spine, &self.ledger, artifacts, dest)?)
     }
 
+    pub fn rollover_epoch(&self) -> Refusable<crate::spine::EpochReceipt> {
+        Ok(self.spine.rollover(Some(&self.ledger))?)
+    }
+
+    pub fn restore_drill(&self) -> Refusable<crate::spine::RestoreDrillReceipt> {
+        Ok(self
+            .spine
+            .restore_drill(&self.ledger, self.artifacts.dir())?)
+    }
+
     /// VMs that a restart would destroy.
     pub fn live_vms(&self) -> Refusable<Vec<VmId>> {
         let rows: Vec<VmRow> = self.spine.list(stream::VM)?;
         let live = rows.into_iter().filter(|r| r.state != VmState::Gone);
         Ok(live.map(|r| r.vm).collect())
     }
+}
+
+/// Fence outstanding execution identities in the same publication as the
+/// new epoch. Accepted decisions are final and remain reconcilable.
+pub(crate) fn fence_epoch(
+    tx: &mut crate::spine::Tx<'_>,
+    ledger: Option<&WagLedger>,
+) -> Refusable<()> {
+    let mut c = super::Change::new(tx, true);
+    if let Some(ledger) = ledger {
+        if let Some(anchor) = c.tx.get(stream::CONTROL, LEDGER_ANCHOR)? {
+            ledger.verify_extends(&anchor)?;
+        }
+        c.tx.put(stream::CONTROL, LEDGER_ANCHOR, &ledger.head()?)?;
+    }
+    let reason = "Spine epoch advanced";
+    for mut task in c.tx.list::<Task>(stream::TASK)? {
+        if task.state.is_final() || task.accepted.is_some() {
+            continue;
+        }
+        if task.epoch.0 == u64::MAX {
+            return Err(ActionableRefusal::unmeasurable("task epoch exhausted"));
+        }
+        c.end_all_executions(&mut task, reason, Ending::Discard)?;
+        task.advance_epoch();
+        task.agent = None;
+        if !task.state.is_active() {
+            c.put_task(&mut task)?;
+        } else if task.owns_grant {
+            c.queue_or_hold(&mut task, reason)?;
+        } else {
+            // Implicit work belonged only to the executions just discarded.
+            c.transition(&mut task, TaskState::Canceled, reason)?;
+        }
+    }
+    // Reuse the durable retry queue so a restart immediately after publication
+    // cannot strand reservations belonging to discarded work.
+    for jti in c.settle {
+        let row = Settlement {
+            jti: jti.clone(),
+            since_unix: c.now,
+            error: reason.into(),
+        };
+        c.tx.put(stream::SETTLEMENT, &jti, &row)?;
+    }
+    Ok(())
 }
 
 /// Check that a ledger is not older than the state of the control plane: that it still has
@@ -391,7 +447,8 @@ pub fn engage_offline(layout: &Layout, reason: &str) -> Refusable<KillSwitch> {
     let switch = KillSwitch {
         engaged: true,
         reason: reason.into(),
-        by: AgentId::new(HOST).expect("it consists of letters"),
+        by: AgentId::new(HOST)
+            .map_err(|_| ActionableRefusal::unmeasurable("invalid host identity"))?,
         at_unix: since_epoch().as_secs(),
     };
     spine.transact(|tx| tx.put(stream::CONTROL, KILL_SWITCH, &switch))?;
@@ -464,7 +521,8 @@ fn restore_staged(
         let switch = KillSwitch {
             engaged: true,
             reason: "restored from a backup; make sure that the original is off".into(),
-            by: AgentId::new(HOST).expect("it consists of letters"),
+            by: AgentId::new(HOST)
+                .map_err(|_| ActionableRefusal::unmeasurable("invalid host identity"))?,
             at_unix: c.now,
         };
         c.tx.put(stream::CONTROL, KILL_SWITCH, &switch)?;

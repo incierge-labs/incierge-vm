@@ -1,0 +1,27 @@
+[package]
+name = "ivm-viewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "Read-only human and agent views of ivm ledgers."
+
+[lib]
+name = "ivm_viewer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ivm-viewer"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+
+[workspace]

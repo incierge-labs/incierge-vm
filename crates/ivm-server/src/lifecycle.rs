@@ -3,6 +3,7 @@
 pub mod environment;
 
 mod export;
+pub(crate) use export::verify_court_archive;
 pub use export::{export, export_with_options};
 
 use crate::{
@@ -134,7 +135,7 @@ pub fn prepare(
     linux: bool,
     config: &HostConfig,
 ) -> Result<Startup> {
-    use crate::engine::model::{LAST_RESTORE, stream::CONTROL};
+    use crate::engine::model::{KILL_SWITCH, KillSwitch, LAST_RESTORE, stream::CONTROL};
     ensure_not_purging(layout)?;
     let spine = Engine::open_spine(layout, &ledger)?;
     let key = spine.sealer();
@@ -144,7 +145,16 @@ pub fn prepare(
         && spine.head().seq != 0
         && (prior.is_none() || spine.get::<Value>(CONTROL, LAST_RESTORE)?.is_none())
     {
-        return Err("missing runtime provenance for existing history".into());
+        // Before the first serve, engage_offline can commit one control
+        // row. Check the verified row count at open, before any writes.
+        let only_offline_stop = spine.head().seq == 1
+            && spine.hot_rebuild_rows == 1
+            && spine
+                .get::<KillSwitch>(CONTROL, KILL_SWITCH)?
+                .is_some_and(|stop| stop.engaged && stop.by.as_str() == crate::engine::HOST);
+        if !only_offline_stop {
+            return Err("missing runtime provenance for existing history".into());
+        }
     }
     let socket = std::path::absolute(socket)?;
     let state = std::path::absolute(state)?;
@@ -160,6 +170,7 @@ pub fn prepare(
         .iter()
         .flat_map(|s| s.env_files.values())
         .chain(config.agents.iter().filter_map(|a| a.token_file.as_ref()))
+        .chain(config.egress.values().map(|rule| &rule.credential_file))
     {
         let path = input.canonicalize()?;
         let bytes = fs::read(&path)?;
@@ -185,6 +196,7 @@ pub fn prepare(
                 return Err("refusing to claim unrelated or replaced VM state".into());
             }
             record.remember(dir, *kind)?;
+            record.intended.remove(dir);
         } else {
             record.intended.insert(dir.clone(), *kind);
         }
@@ -228,11 +240,17 @@ impl Startup {
     ) -> Result<crate::Service> {
         let connected = config.connect()?;
         // Do not let a concurrent rotation separate the signed file digest
-        // from the actual bytes used by the recorder.
-        if self.inputs.len() != connected.recording_secrets.len() {
+        // from the actual bytes used by the recorder. As in prepare, egress
+        // comes last, in service order (the common "net." prefix preserves it).
+        let secrets: Vec<_> = connected
+            .recording_secrets
+            .iter()
+            .chain(connected.egress.secrets())
+            .collect();
+        if self.inputs.len() != secrets.len() {
             return Err("redaction inputs changed during startup".into());
         }
-        for ((path, digest), secret) in self.inputs.iter().zip(&connected.recording_secrets) {
+        for ((path, digest), secret) in self.inputs.iter().zip(secrets) {
             let bytes = fs::read(path)?;
             if Sha256Digest::of(&bytes) != *digest
                 || std::str::from_utf8(&bytes)?.trim().as_bytes() != secret.bytes()
@@ -594,4 +612,72 @@ fn purge_marker(layout: &Layout) -> PathBuf {
     let mut marker = layout.dir().as_os_str().to_owned();
     marker.push(".purge-intent");
     marker.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{
+        engage_offline,
+        model::{KILL_SWITCH, KillSwitch, stream::CONTROL},
+    };
+
+    #[test]
+    fn first_start_keeps_an_offline_stop_but_requires_provenance_afterward() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = WagLedger::create(dir.path().join("wag")).unwrap();
+        let layout = Layout::beside(ledger.path());
+        drop(Engine::open_spine(&layout, &ledger).unwrap());
+        let stop = engage_offline(&layout, "maintenance").unwrap();
+        let start = || {
+            prepare(
+                &layout,
+                ledger.clone(),
+                &dir.path().join("socket"),
+                &dir.path().join("state"),
+                true,
+                &HostConfig::default(),
+            )
+        };
+        let startup = start().unwrap();
+        assert_eq!(
+            startup
+                .spine
+                .get::<KillSwitch>(CONTROL, KILL_SWITCH)
+                .unwrap(),
+            Some(stop)
+        );
+        drop(startup);
+        fs::remove_file(layout.dir().join(RECORD)).unwrap();
+        assert!(
+            matches!(start(), Err(e) if e.to_string() == "missing runtime provenance for existing history")
+        );
+    }
+
+    #[test]
+    fn restart_reconciles_an_already_created_linux_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = WagLedger::create(dir.path().join("wag")).unwrap();
+        let layout = Layout::beside(ledger.path());
+        let state = dir.path().join("state");
+        let spine = Engine::open_spine(&layout, &ledger).unwrap();
+        let key = spine.sealer();
+        let mut record = Runtime::load(&layout, key.public_keys()).unwrap();
+        record.intended.insert(state.clone(), Kind::Linux);
+        record.save(&layout, &key).unwrap();
+        fs::create_dir(&state).unwrap();
+        drop(spine);
+        let _startup = prepare(
+            &layout,
+            ledger,
+            &dir.path().join("socket"),
+            &state,
+            true,
+            &HostConfig::default(),
+        )
+        .unwrap();
+        let record = Runtime::load(&layout, key.public_keys()).unwrap();
+        assert!(!record.intended.contains_key(&state));
+        assert!(record.paths.contains_key(&state.canonicalize().unwrap()));
+    }
 }

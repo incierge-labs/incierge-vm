@@ -96,6 +96,8 @@ fn vm(id: &str) -> VmId {
 
 fn spec(id: &str) -> VmSpec {
     VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id: vm(id),
         grant_jti: "root".into(),
         vcpus: 1,

@@ -96,6 +96,19 @@ pub(crate) fn run(
         arg
     };
     let mut command = Command::new("/usr/bin/sandbox-exec");
+    // Directory workers share the host filesystem. Apply the same isolation
+    // as VM workers even when a credential lives outside the control directory.
+    // Only indices enter the profile. Paths are opaque Seatbelt parameters.
+    let mut profile = PROFILE.to_owned();
+    if let Some(watcher) = crate::state::watcher() {
+        for (i, path) in watcher.protected_files.iter().enumerate() {
+            let name = format!("PROTECTED_{i}");
+            command.arg("-D").arg(define(&name, path));
+            profile.push_str(&format!(
+                "(deny file-read-data (literal (param \"{name}\")))\n"
+            ));
+        }
+    }
     command
         .arg("-D")
         .arg(define("STATE_ROOT", state_root))
@@ -105,7 +118,7 @@ pub(crate) fn run(
         .arg(define("LEDGER", ledger))
         .arg("-D")
         .arg(define("WORKSPACE", workspace))
-        .args(["-p", PROFILE, "--"])
+        .args(["-p", &profile, "--"])
         .args(argv)
         .env_clear()
         .envs(env)

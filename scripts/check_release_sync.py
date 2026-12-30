@@ -20,7 +20,8 @@ MANIFEST = "state/v0_1_release_manifest.json"
 DOC = "docs/V0_1_RELEASE_SYNC_AND_LIMITATIONS.md"
 REPORTS = ("fuzz_report", "endurance_report", "fault_report", "cvp/claude", "cvp/codex",
            "phase0_hardware_assumptions_m1", "phase0_hardware_assumptions_m5max")
-PRIVATE = {"AGENTS.md", "docs/HANDOFF_V0_1_SELF_HOSTING.md",
+LOCAL_ONLY_PATHS = ["docs/NEXT_VERSION_ENGINEERING_BLUEPRINT.md"]
+PRIVATE = {*LOCAL_ONLY_PATHS, "AGENTS.md", "docs/HANDOFF_V0_1_SELF_HOSTING.md",
            "docs/V0_1_SELF_HOSTING_AND_FORMAL_ASSURANCE.md",
            "docs/PHASE0_PREFLIGHT_AND_V0_1_SPEC.md", MANIFEST, DOC}
 PRIVATE_STATE = ("state/phase0_", "state/v0_1_")
@@ -123,7 +124,8 @@ def propose(root, data, names):
     # limitations. Neither rendering nor checking updates any measured value.
     private = dict(data["private"], source_sha256=evidence.digest(root),
                    contract_sha256=sha((root / "state/v0_1_acceptance_contract.json").read_bytes()))
-    return dict(data, private=private, public=inventory(root, names), **measure(root))
+    return dict(data, local_only_paths=LOCAL_ONLY_PATHS, private=private,
+                public=inventory(root, names), **measure(root))
 
 
 def validate_freeze(root, freeze, private):
@@ -153,10 +155,14 @@ def validate_freeze(root, freeze, private):
 
 
 def validate(root, manifest, names, document=None):
-    require(set(manifest) == {"release", "private", "public", "incierge.jp", "evidence_sha256",
+    require(set(manifest) == {"release", "private", "public", "local_only_paths", "incierge.jp",
+                              "evidence_sha256",
                               "measurement_sources", "known_limitations_and_unmet_items", "freeze"},
             "release schema drift")
     require(manifest["release"] == VERSION, "release version")
+    require(manifest["local_only_paths"] == LOCAL_ONLY_PATHS
+            and all(name in names and (root / name).is_file() and not (root / name).is_symlink()
+                    for name in LOCAL_ONLY_PATHS), "local-only path drift")
     expected = measure(root)
     for key in expected:
         require(canonical(manifest[key]) == canonical(expected[key]), f"{key} drift")
@@ -218,9 +224,13 @@ def compare(data, actual):
 
 
 def self_test(root, data, names):
-    for key in ("incierge.jp", "evidence_sha256", "measurement_sources", "public", "freeze"):
+    for key in ("incierge.jp", "evidence_sha256", "measurement_sources", "public", "freeze",
+                "local_only_paths"):
         bad = copy.deepcopy(data)
-        bad[key].pop(next(iter(bad[key])))
+        if key == "local_only_paths":
+            bad[key].append("README.md")
+        else:
+            bad[key].pop(next(iter(bad[key])))
         try:
             validate(root, bad, names)
         except ValueError:

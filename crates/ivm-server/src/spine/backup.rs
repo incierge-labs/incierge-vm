@@ -142,7 +142,11 @@ pub fn create(
         let cas = if roots.is_empty() {
             None
         } else {
-            Some(Tree::capture(&blobs, &|name| roots.contains(name)).map_err(io)?)
+            let guard = crate::cas::reader_guard(&blobs).map_err(io)?;
+            Some((
+                Tree::capture(&blobs, &|name| roots.contains(name)).map_err(io)?,
+                guard,
+            ))
         };
         let (text, ledger_head) = ledger.export().map_err(|e| Unmeasurable(e.to_string()))?;
         let manifest = Manifest {
@@ -169,7 +173,7 @@ pub fn create(
     if let Some(objects) = objects {
         objects.copy(&to.join(ARTIFACTS)).map_err(io)?;
     }
-    if let Some(cas) = cas {
+    if let Some((cas, _guard)) = cas {
         fs::create_dir(to.join("cas")).map_err(io)?;
         cas.copy(&to.join("cas/blobs")).map_err(io)?;
         sync_dir(&to.join("cas")).map_err(io)?;
@@ -461,10 +465,18 @@ impl Tree {
         fs::create_dir(to)?;
         fs::set_permissions(to, Permissions::from_mode(0o700))?;
         for (path, subtree) in self.dirs {
-            subtree.copy(&to.join(path.file_name().expect("a directory entry")))?;
+            subtree.copy(
+                &to.join(
+                    path.file_name()
+                        .ok_or_else(|| io::Error::other("missing entry name"))?,
+                ),
+            )?;
         }
         for (path, len, permissions) in self.files {
-            let target = to.join(path.file_name().expect("a directory entry"));
+            let target = to.join(
+                path.file_name()
+                    .ok_or_else(|| io::Error::other("missing entry name"))?,
+            );
             let source = File::options()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -569,7 +581,9 @@ pub(crate) fn digests(root: &Path, skip_manifest: bool) -> Result<BTreeMap<Strin
             let entry = entry.map_err(io)?;
             let path = entry.path();
             let kind = entry.file_type().map_err(io)?;
-            let name = path.strip_prefix(root).expect("it is below");
+            let name = path
+                .strip_prefix(root)
+                .map_err(|e| Unmeasurable::at(&path, e))?;
             if kind.is_dir() {
                 pending.push(path);
             } else if !kind.is_file() {

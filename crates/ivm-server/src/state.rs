@@ -13,6 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ivm_proto::{AgentId, BackendError, Epoch, ExecRequest, TaskId};
 
+mod history;
+pub(crate) use history::strip_git_future_history;
+
 /// Make `root` a new state directory with the subdirectories `dirs`. It is
 /// created if missing and must be empty. Returns its resolved path.
 pub(crate) fn claim(root: &Path, dirs: &[&str]) -> io::Result<PathBuf> {
@@ -30,18 +33,23 @@ pub(crate) fn claim(root: &Path, dirs: &[&str]) -> io::Result<PathBuf> {
     Ok(root)
 }
 
+/// Check components before canonicalizing (which also normalizes case on APFS).
+pub(crate) fn source_directory(source: &Path) -> io::Result<PathBuf> {
+    if !source.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an absolute path",
+        ));
+    }
+    ivm_guest_init::workspace::checked_directory(source)?.canonicalize()
+}
+
 /// Check the directory that a client wants to seed a VM from. Returns its
 /// resolved path.
 pub(crate) fn check_source(root: &Path, source: &Path) -> Result<PathBuf, BackendError> {
     let invalid =
         |why: &str| BackendError::InvalidRequest(format!("source {}: {why}", source.display()));
-    if !source.is_absolute() {
-        return Err(invalid("not an absolute path"));
-    }
-    let source = source.canonicalize().map_err(|e| invalid(&e.to_string()))?;
-    if !source.is_dir() {
-        return Err(invalid("this backend only accepts directories"));
-    }
+    let source = source_directory(source).map_err(|e| invalid(&e.to_string()))?;
     if source.starts_with(root) || root.starts_with(&source) {
         return Err(invalid("overlaps the state directory"));
     }
@@ -132,6 +140,8 @@ fn with<V: 'static, T>(
 
 /// Hears from a backend what a receipt does not say, or what cannot wait for it.
 pub(crate) struct Watcher {
+    /// Host files that must remain outside a directory worker.
+    pub(crate) protected_files: Vec<PathBuf>,
     pub(crate) output_gap: OnceLock<String>,
     charged: OnceLock<u64>,
     of_tools: AtomicU64,
@@ -145,6 +155,7 @@ impl Watcher {
         before_rewind: impl Fn() -> Result<(), BackendError> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            protected_files: Vec::new(),
             charged: OnceLock::new(),
             output_gap: OnceLock::new(),
             of_tools: AtomicU64::new(0),

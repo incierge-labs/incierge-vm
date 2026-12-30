@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use ivm_driver::{SnapshotStore, tree};
-use ivm_proto::random_hex;
+use ivm_proto::try_random_hex;
 
 use super::{Hardware, Result, Worker, fault};
 
@@ -49,7 +49,7 @@ impl Hardware<'_> {
                 continue;
             }
             if let Err(error) = self.restore_worker(&dir) {
-                let target = quarantine.join(random_hex());
+                let target = quarantine.join(try_random_hex()?);
                 fs::rename(&dir, &target)?;
                 eprintln!(
                     "Linux worker {} quarantined at {}: {error}",
@@ -73,6 +73,11 @@ impl Hardware<'_> {
             id,
             Worker {
                 dir: dir.to_owned(),
+                dependency_tree: record
+                    .dependency
+                    .map(|digest| (dir.join("dependency"), digest)),
+                vendor_seeded: record.dependency.is_some(),
+                synced_workspace: None,
                 identity: record.identity,
                 epoch: record.epoch,
                 machine: None,

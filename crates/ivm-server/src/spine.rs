@@ -18,6 +18,8 @@
 
 pub mod backup;
 pub mod cold;
+mod epoch;
+pub use epoch::{EpochReceipt, RestoreDrillReceipt};
 pub mod hot;
 
 use std::collections::BTreeMap;
@@ -163,6 +165,7 @@ fn fits(value: &Value, levels: usize) -> bool {
 /// A read-decide-write sequence that nothing can come in between.
 pub struct Tx<'a> {
     head: LedgerHead,
+    epoch: u64,
     key: &'a Arc<Attestor>,
     rows: &'a Rows,
     changed: Rows,
@@ -170,6 +173,10 @@ pub struct Tx<'a> {
 }
 
 impl Tx<'_> {
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub(crate) fn flights(&self) -> Result<&crate::cas::FlightIndex> {
         self.rows.flights.checked()
     }
@@ -286,14 +293,14 @@ impl Tx<'_> {
     }
 
     fn push(&mut self, stream: &str, key: &str, body: Value) {
-        self.puts.push(Put {
+        let put = Put {
             stream: stream.into(),
             key: key.into(),
             body,
             carried_from: None,
-        });
-        let last = self.puts.last().expect("just pushed");
-        self.changed.apply(0, std::slice::from_ref(last));
+        };
+        self.changed.apply(0, std::slice::from_ref(&put));
+        self.puts.push(put);
     }
 }
 
@@ -318,8 +325,18 @@ pub struct Spine {
     events: Mutex<Events>,
     changed: Condvar,
     available: Condvar,
-    /// Locked as long as this exists.
-    _lock: File,
+    // Drop last so the log and SQLite index close before the next writer starts.
+    _lock: WriterLock,
+}
+
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // A concurrent process launch can retain a duplicate until exec.
+        // Closing our descriptor alone would leave the lock held until then.
+        let _ = self.0.unlock();
+    }
 }
 
 struct Events {
@@ -404,6 +421,7 @@ impl Spine {
             .map_err(|e| Unmeasurable::at(&dir, format!("not a spine: {e}")))?;
         lock.try_lock()
             .map_err(|e| Unmeasurable::at(&dir, format!("in use by another process: {e}")))?;
+        let lock = WriterLock(lock);
 
         let started = Instant::now();
         let missing = !dir
@@ -418,7 +436,9 @@ impl Spine {
         if let Some(indexed) = indexed {
             opened.cold.check_contains(&indexed)?;
         }
-        if missing && verify_history(&dir)? != opened.cold.head() {
+        // A signed Continue-As-New checkpoint is a replay boundary. Restore
+        // drills and verify_history still verify every archived epoch.
+        if missing && opened.cold.epoch() == 1 && verify_history(&dir)? != opened.cold.head() {
             return Err(Unmeasurable::at(&dir, "inconsistent Cold history"));
         }
         let hot = Hot::rebuild(&dir, &opened)?;
@@ -467,9 +487,6 @@ impl Spine {
             changed: Condvar::new(),
             _lock: lock,
         };
-        if let Some(torn) = opened.torn {
-            spine.transact(|tx| tx.put("recovery", "torn_record", &torn))?;
-        }
         Ok(spine)
     }
 
@@ -535,7 +552,9 @@ impl Spine {
         };
         let mut tx = inner.transaction()?;
         let value = read(&mut tx)?;
-        assert!(tx.puts.is_empty(), "a timed read cannot write");
+        if !tx.puts.is_empty() {
+            return Err(Unmeasurable("a timed read cannot write".into()));
+        }
         Ok(Some(value))
     }
 
@@ -608,7 +627,7 @@ impl Spine {
                 return Err(Unmeasurable("the log changed outside the writer".into()));
             }
             let opened = Cold::open(&self.dir)?;
-            if opened.torn.is_some() || opened.cold.head() != head || opened.rows != inner.rows {
+            if opened.cold.head() != head || opened.rows != inner.rows {
                 return Err(Unmeasurable("replay disagrees with live state".into()));
             }
             let hot = Hot::rebuild(&self.dir, &opened)?;
@@ -689,7 +708,11 @@ impl Inner {
         if let Some(error) = &self.broken {
             return Err(error.clone());
         }
+        if self.rows.flights.last == u64::MAX || self.cold.head().seq == u64::MAX {
+            return Err(Unmeasurable("transaction sequence exhausted".into()));
+        }
         Ok(Tx {
+            epoch: self.cold.epoch(),
             head: self.cold.head(),
             key: self.cold.key(),
             rows: &self.rows,
@@ -733,12 +756,20 @@ impl Inner {
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
         }
-        let puts = self.rows.carry();
-        let record = self.cold.rotate(&puts).inspect_err(|error| {
+        self.checkpoint(None)
+    }
+
+    fn checkpoint(&mut self, changes: Option<Vec<Put>>) -> Result<()> {
+        let mut puts = self.rows.carry();
+        let carry = puts.len();
+        let rollover = changes.is_some();
+        puts.extend(changes.into_iter().flatten());
+        let record = self.cold.rotate(&puts, rollover).inspect_err(|error| {
             if !self.cold.is_intact() {
                 self.broken = Some(error.clone());
             }
         })?;
+        self.rows.apply(record.seq, &puts[carry..]);
         self.rotate_at = rotation_threshold(self.cold.len());
         let indexed = self.hot.restart(&record, &puts, &self.cold);
         indexed.inspect_err(|e| self.broken = Some(e.clone()))

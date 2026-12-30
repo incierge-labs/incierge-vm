@@ -17,7 +17,7 @@ use crate::bus::{BusDevice, Context, Refusable, invalid, refuse};
 
 pub use disk::{Disk, SECTOR_SIZE};
 pub use ivm_proto::backend::EndpointAddress;
-pub use network::{Destination, Network};
+pub use network::{Destination, Network, resolve_public};
 
 /// How much a console keeps until the host takes it.
 const MAX_OUTPUT: usize = 256 << 10;

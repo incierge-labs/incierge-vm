@@ -22,6 +22,15 @@ class ReleaseSync(unittest.TestCase):
         self.manifest = sync.load(sync.ROOT / sync.MANIFEST)
         self.names = sync.population(sync.ROOT)
 
+    def candidate_directory(self):
+        # The copied checker validates Git ancestry. Keep its fixture under the
+        # worktree in an ignored directory, independent of Cargo's build path.
+        scratch = sync.ROOT / ".build"
+        if not scratch.exists():
+            scratch.mkdir()
+            self.addCleanup(scratch.rmdir)
+        return tempfile.TemporaryDirectory(dir=scratch)
+
     def copy_candidate(self, root):
         for path in self.names:
             dest = root / path
@@ -38,8 +47,7 @@ class ReleaseSync(unittest.TestCase):
                 sync.validate(sync.ROOT, changed, self.names)
 
     def test_cli_rejects_edits_and_missing_evidence(self):
-        (sync.ROOT / "target").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=sync.ROOT / "target") as directory:
+        with self.candidate_directory() as directory:
             root = Path(directory)
             # Copy the release files as plain bytes. All mutations below must
             # be refused before a forensic scan or any rendering takes place.
@@ -74,8 +82,7 @@ class ReleaseSync(unittest.TestCase):
             reject("public file manifest drift")
 
     def test_freeze_requires_pinned_current_receipts_and_human_publication(self):
-        (sync.ROOT / "target").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=sync.ROOT / "target") as directory:
+        with self.candidate_directory() as directory:
             root = Path(directory)
             self.copy_candidate(root)
             receipts = root / sync.RECEIPT_DIR
@@ -176,8 +183,7 @@ class ReleaseSync(unittest.TestCase):
             self.assertEqual(marker.read_bytes(), b"original")
 
     def test_public_export_verifies_standalone(self):
-        (sync.ROOT / "target").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=sync.ROOT / "target") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "oss"
             subprocess.run([sys.executable, "-B", "scripts/check_release_sync.py", "--export", root],
                            cwd=sync.ROOT, check=True)
@@ -197,13 +203,25 @@ class ReleaseSync(unittest.TestCase):
             paired = sync.load(sync.ROOT / sync.RECEIPT_DIR / "paired_acceptance.json")
             for host in paired["hosts"]:
                 self.assertNotIn(host.split("(")[1].rstrip(")"), agents)
-            for args in (["-m", "unittest", "discover", "-s", "scripts/tests"],
-                         ["scripts/check_evidence.py", "fuzz", "state/fuzz_report.json", "20"],
-                         ["scripts/check_evidence.py", "audit", "claude"],
-                         ["scripts/check_evidence.py", "audit", "codex"]):
-                subprocess.run([sys.executable, "-B", *args], cwd=root, check=True,
-                               env=dict(os.environ, CARGO_TARGET_DIR=str(root / "target")))
-            binding = sync.load(root / "target/comparative-gate.json")["substrate"]
+            target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
+            env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+            subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests"],
+                           cwd=root, check=True, env=env)
+            for source, args in (
+                ("fuzz_report", ["fuzz", "state/fuzz_report.json", "20"]),
+                ("cvp/claude", ["audit", "claude"]),
+                ("cvp/codex", ["audit", "codex"]),
+            ):
+                result = subprocess.run([sys.executable, "-B", "scripts/check_evidence.py", *args],
+                                        cwd=root, capture_output=True, text=True, env=env)
+                if self.manifest["measurement_sources"][source] == self.manifest["private"]["source_sha256"]:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    # An export on hold must reject measurements from an earlier revision.
+                    self.assertEqual(self.manifest["freeze"]["status"], "held")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("it is about other source", result.stderr)
+            binding = sync.load(target / "comparative-gate.json")["substrate"]
             self.assertIsNone(binding["base_revision"])
             self.assertEqual(binding["source_sha256"], self.manifest["private"]["source_sha256"])
             for name in ("run_phase0_probe.py", "render_phase0_doc.py"):

@@ -34,6 +34,21 @@ pub enum Request {
     Export {
         id: u64,
     },
+    /// Provision the immutable dependency mount once, before any command.
+    SeedReadOnly {
+        id: u64,
+        tree: Vec<u8>,
+    },
+    ImportDelta {
+        id: u64,
+        base_sha256: Sha256Digest,
+        target_sha256: Sha256Digest,
+        delta: Vec<u8>,
+    },
+    /// Returns a Delta, or a full Tree if the edits exceed the frame limit.
+    ExportDelta {
+        id: u64,
+    },
     /// Set the wall clock from the host's sample before releasing work.
     SyncClock {
         id: u64,
@@ -80,6 +95,12 @@ pub enum Response {
         id: u64,
         tree: Vec<u8>,
     },
+    Delta {
+        id: u64,
+        base_sha256: Sha256Digest,
+        target_sha256: Sha256Digest,
+        delta: Vec<u8>,
+    },
     Clock {
         id: u64,
         realtime_ns: u64,
@@ -106,6 +127,7 @@ impl Response {
             | Self::ShuttingDown { id }
             | Self::Imported { id, .. }
             | Self::Tree { id, .. }
+            | Self::Delta { id, .. }
             | Self::Clock { id, .. } => Some(id),
             Self::Error { id, .. } => id,
         }
@@ -169,6 +191,9 @@ const SHUTDOWN: u8 = 3;
 const IMPORT: u8 = 4;
 const EXPORT: u8 = 5;
 const SYNC_CLOCK: u8 = 6;
+const SEED_READ_ONLY: u8 = 7;
+const IMPORT_DELTA: u8 = 8;
+const EXPORT_DELTA: u8 = 9;
 
 /// The variant, the id, and for [`Request::Exec`] the command.
 impl Encode for Request {
@@ -179,11 +204,25 @@ impl Encode for Request {
             Self::Shutdown { id } => (SHUTDOWN, id),
             Self::Import { id, .. } => (IMPORT, id),
             Self::Export { id } => (EXPORT, id),
+            Self::SeedReadOnly { id, .. } => (SEED_READ_ONLY, id),
+            Self::ImportDelta { id, .. } => (IMPORT_DELTA, id),
+            Self::ExportDelta { id } => (EXPORT_DELTA, id),
             Self::SyncClock { id, .. } => (SYNC_CLOCK, id),
         };
         into.push(kind);
         into.extend(id.to_be_bytes());
-        if let Self::Import { tree, .. } = self {
+        if let Self::ImportDelta {
+            base_sha256,
+            target_sha256,
+            delta,
+            ..
+        } = self
+        {
+            into.extend(base_sha256.0);
+            into.extend(target_sha256.0);
+            put_bytes(into, delta);
+        }
+        if let Self::Import { tree, .. } | Self::SeedReadOnly { tree, .. } = self {
             put_bytes(into, tree);
         }
         if let Self::SyncClock { unix_ns, .. } = self {
@@ -228,6 +267,17 @@ impl Request {
                     id,
                     tree: reader.bytes()?.to_vec(),
                 }),
+                SEED_READ_ONLY => Ok(Self::SeedReadOnly {
+                    id,
+                    tree: reader.bytes()?.to_vec(),
+                }),
+                IMPORT_DELTA => Ok(Self::ImportDelta {
+                    id,
+                    base_sha256: Sha256Digest(reader.array()?),
+                    target_sha256: Sha256Digest(reader.array()?),
+                    delta: reader.bytes()?.to_vec(),
+                }),
+                EXPORT_DELTA => Ok(Self::ExportDelta { id }),
                 EXPORT => Ok(Self::Export { id }),
                 SYNC_CLOCK => Ok(Self::SyncClock {
                     id,
@@ -253,6 +303,7 @@ const ERROR: u8 = 5;
 const IMPORTED: u8 = 6;
 const TREE: u8 = 7;
 const CLOCK: u8 = 8;
+const DELTA: u8 = 9;
 
 impl Encode for Response {
     fn encode(&self, into: &mut Vec<u8>) {
@@ -281,6 +332,18 @@ impl Encode for Response {
                 into.push(IMPORTED);
                 into.extend(id.to_be_bytes());
                 into.extend(sha256.0);
+            }
+            Self::Delta {
+                id,
+                base_sha256,
+                target_sha256,
+                delta,
+            } => {
+                into.push(DELTA);
+                into.extend(id.to_be_bytes());
+                into.extend(base_sha256.0);
+                into.extend(target_sha256.0);
+                put_bytes(into, delta);
             }
             Self::Tree { id, tree } => {
                 into.push(TREE);
@@ -342,6 +405,12 @@ impl Response {
             IMPORTED => Ok(Self::Imported {
                 id: reader.u64()?,
                 sha256: Sha256Digest(reader.array()?),
+            }),
+            DELTA => Ok(Self::Delta {
+                id: reader.u64()?,
+                base_sha256: Sha256Digest(reader.array()?),
+                target_sha256: Sha256Digest(reader.array()?),
+                delta: reader.bytes()?.to_vec(),
             }),
             TREE => Ok(Self::Tree {
                 id: reader.u64()?,
@@ -472,7 +541,7 @@ mod tests {
             bytes[at] = byte;
             Request::decode(&bytes).unwrap_err()
         };
-        assert_eq!(changed(0, 9), DecodeError::Unknown("request"));
+        assert_eq!(changed(0, 10), DecodeError::Unknown("request"));
         // Far more arguments, or a far longer one, than there can be.
         assert_eq!(changed(17, 0xff), DecodeError::Truncated);
         assert_eq!(changed(21, 0xff), DecodeError::Truncated);
@@ -605,7 +674,7 @@ mod tests {
         }
         for (bad, what) in [
             (b"\x05\0\x07\0\0\0\0", "error code"),
-            (b"\x09\0\0\0\0\0\0", "response"),
+            (b"\x0a\0\0\0\0\0\0", "response"),
         ] {
             assert_eq!(Response::decode(bad), Err(DecodeError::Unknown(what)));
         }

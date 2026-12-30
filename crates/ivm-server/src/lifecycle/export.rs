@@ -164,6 +164,19 @@ fn archive(cas: &Cas, bytes: &[u8]) -> Result<()> {
                 .ok_or("missing workspace commitment")?,
         )?;
     }
+    check_court_signature(reader)
+}
+
+pub(crate) fn verify_court_archive(bytes: &[u8]) -> Result<()> {
+    let mut reader = Reader::new(bytes);
+    // Specification, host report, and request precede the signed response.
+    for _ in 0..3 {
+        reader.bytes(bytes.len())?;
+    }
+    check_court_signature(reader)
+}
+
+fn check_court_signature(mut reader: Reader<'_>) -> Result<()> {
     let key = PublicKeys::decode(reader.bytes(PublicKeys::LEN)?).ok_or("invalid Court key")?;
     let response = reader.bytes(8 << 20)?;
     reader.finish()?;

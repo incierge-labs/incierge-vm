@@ -15,8 +15,9 @@ test = false
 [dependencies]
 ivm-proto = { path = "../ivm-proto" }
 libc.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "mount", "process", "system", "termios", "time"] }
-sha2.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "mount", "process", "system", "termios", "thread", "time"] }
+# The same ARM64-accelerated implementation used for wire digests.
+sha2 = "0.11"
 thiserror.workspace = true
 tempfile.workspace = true
 

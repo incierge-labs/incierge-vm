@@ -14,6 +14,7 @@ test = false
 
 [dependencies]
 ivm-devices = { path = "../ivm-devices" }
+ivm-server = { path = "../ivm-server" }
 ivm-lifecycle = { path = "../ivm-lifecycle" }
 ivm-proto = { path = "../ivm-proto" }
 ivm-supervisor = { path = "../ivm-supervisor" }
@@ -21,8 +22,8 @@ ivm-vmm = { path = "../ivm-vmm" }
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 ivm-attest = { path = "../ivm-attest" }
 ivm-guest-kernel = { path = "../ivm-guest-kernel" }
-tempfile.workspace = true

@@ -73,6 +73,9 @@ fn message(payload: &[u8]) {
                 | Request::Exec { id, .. }
                 | Request::Import { id, .. }
                 | Request::Export { id }
+                | Request::SeedReadOnly { id, .. }
+                | Request::ImportDelta { id, .. }
+                | Request::ExportDelta { id }
                 | Request::SyncClock { id, .. } => id,
             })
         );

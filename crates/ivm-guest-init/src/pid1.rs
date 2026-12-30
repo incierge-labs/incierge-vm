@@ -23,15 +23,14 @@ pub fn mount_filesystems() {
     }
     let restricted = MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
     for (kind, target, flags) in [
-        (c"proc", c"/proc", restricted),
-        (c"sysfs", c"/sys", restricted),
-        (c"devtmpfs", c"/dev", MountFlags::NOSUID),
-        (c"tmpfs", c"/tmp", MountFlags::NOSUID | MountFlags::NODEV),
+        (c"proc", "/proc", restricted),
+        (c"sysfs", "/sys", restricted),
+        (c"devtmpfs", "/dev", MountFlags::NOSUID),
+        (c"tmpfs", "/tmp", MountFlags::NOSUID | MountFlags::NODEV),
     ] {
-        let path = target.to_str().expect("ASCII");
-        let _ = std::fs::create_dir(path);
+        let _ = std::fs::create_dir(target);
         // Linux would put another one on top, and hide what is there.
-        if is_mounted(path) {
+        if is_mounted(target) {
             continue;
         }
         if let Err(e) = mount(kind, target, kind, flags, None) {

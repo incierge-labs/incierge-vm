@@ -59,6 +59,11 @@ pub struct Put {
 pub struct SegmentStart {
     pub schema: String,
     pub segment: u64,
+    /// Legacy segments and ordinary rotation belong to the same logical epoch.
+    #[serde(default = "first_epoch", skip_serializing_if = "is_first_epoch")]
+    pub epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_epoch_tail: Option<Sha256Digest>,
     /// The [public keys](PublicKeys) of this segment, in hexadecimal.
     pub verifying_key: String,
     /// Digest of those of the previous segment, if they were others.
@@ -101,6 +106,7 @@ pub struct Cold {
     key: Arc<Attestor>,
     file: File,
     segment: u64,
+    epoch: u64,
     head: LedgerHead,
     /// Where each record of this segment ends, starting with `first_seq`.
     first_seq: u64,
@@ -108,14 +114,8 @@ pub struct Cold {
     first_record_len: u64,
     len: u64,
     intact: bool,
-}
-
-/// Evidence of a record that a crash has cut off.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Torn {
-    pub after_seq: u64,
-    pub bytes: u64,
-    pub sha256: Sha256Digest,
+    // Detect same-length changes as well as replacement or truncation.
+    stamp: (i64, i64, i64, i64),
 }
 
 pub struct Opened {
@@ -123,7 +123,6 @@ pub struct Opened {
     pub rows: Rows,
     /// All records of the segment, to index.
     pub records: Vec<Record>,
-    pub torn: Option<Torn>,
 }
 
 fn segment_path(dir: &Path, segment: u64) -> PathBuf {
@@ -184,9 +183,18 @@ fn create_key(dir: &Path) -> Result<Attestor> {
     Ok(key)
 }
 
+fn first_epoch() -> u64 {
+    1
+}
+fn is_first_epoch(epoch: &u64) -> bool {
+    *epoch == first_epoch()
+}
+
 fn segment_start(key: &PublicKeys, segment: u64, previous: Option<Sha256Digest>) -> SegmentStart {
     SegmentStart {
         schema: SCHEMA.into(),
+        epoch: first_epoch(),
+        prev_epoch_tail: None,
         segment,
         verifying_key: hex(&key.encode()),
         replaces_key: None,
@@ -287,7 +295,6 @@ struct Segment {
     records: Vec<Record>,
     hashes: Vec<Sha256Digest>,
     first_record_len: u64,
-    /// Without a torn record at the end.
     len: u64,
 }
 
@@ -304,7 +311,10 @@ fn verify(
     let mut hashes: Vec<Sha256Digest> = Vec::new();
     let mut first_record_len = 0;
     let mut len = 0;
-    for text in text.split_inclusive('\n').filter(|t| t.ends_with('\n')) {
+    if !text.ends_with('\n') {
+        return Err(Unmeasurable::at(path, "torn record, log preserved"));
+    }
+    for text in text.split_inclusive('\n') {
         let bad = |why: &str| {
             let n = records.len() + 1;
             Err(Unmeasurable::at(path, format!("line {n}: {why}")))
@@ -327,7 +337,10 @@ fn verify(
         };
         let linked = match (records.last(), hashes.last()) {
             (Some(last), Some(&hash)) => {
-                record.seq == last.seq + 1 && record.prev == hash && record.start.is_none()
+                Some(record.seq) == last.seq.checked_add(1)
+                    && record.prev == hash
+                    && record.start.is_none()
+                    && record.puts.iter().all(|p| p.carried_from.is_none())
             }
             _ => {
                 let start = segment_start_of(&record, segment, key);
@@ -359,6 +372,11 @@ fn segment_start_of(record: &Record, segment: u64, key: &PublicKeys) -> bool {
     record.start.as_ref().is_some_and(|start| {
         start.schema == SCHEMA
             && start.segment == segment
+            && start.epoch > 0
+            && (segment > 1 || start.epoch == 1)
+            && start
+                .prev_epoch_tail
+                .is_none_or(|tail| start.epoch > 1 && tail == record.prev)
             && start.verifying_key == hex(&key.encode())
             && start.previous_sha256.is_some() == (segment > 1)
             && (segment > 1 || start.replaces_key.is_none())
@@ -416,7 +434,10 @@ fn rotation(key: &PublicKeys, n: u64, previous: Sha256Digest) -> Sha256Digest {
 }
 
 pub(super) fn root(dir: &Path) -> Result<Sha256Digest> {
-    Ok(keys_of_segments(dir, segments(dir)?)?[0].digest())
+    keys_of_segments(dir, segments(dir)?)?
+        .first()
+        .map(PublicKeys::digest)
+        .ok_or_else(|| Unmeasurable::at(dir, "missing root key"))
 }
 
 /// The keys of all segments. The last one has those of the bundle, and each says which
@@ -427,7 +448,10 @@ fn keys_of_segments(dir: &Path, count: u64) -> Result<Vec<PublicKeys>> {
     for n in (1..count).rev() {
         let path = segment_path(dir, n);
         let earlier = claimed_start(&path)?;
-        let mut key = keys.last().expect("never empty").clone();
+        let following = keys
+            .last()
+            .ok_or_else(|| Unmeasurable::at(&path, "missing signing key"))?;
+        let mut key = following.clone();
         if let Some(replaced) = start.replaces_key {
             key = unhex(&earlier.verifying_key)
                 .and_then(|bytes| PublicKeys::decode(&bytes))
@@ -440,7 +464,7 @@ fn keys_of_segments(dir: &Path, count: u64) -> Result<Vec<PublicKeys>> {
             let previous = start
                 .previous_sha256
                 .ok_or_else(|| Unmeasurable::at(&path, "missing prior segment"))?;
-            let transition = rotation(keys.last().unwrap(), n + 1, previous);
+            let transition = rotation(following, n + 1, previous);
             key.verify(ROTATION, &transition, &proof.0)
                 .map_err(|e| Unmeasurable::at(&path, e))?;
         } else if start.authorization.is_some() {
@@ -453,38 +477,87 @@ fn keys_of_segments(dir: &Path, count: u64) -> Result<Vec<PublicKeys>> {
     Ok(keys)
 }
 
-/// Verify all segments from the first record on, and return the last hash.
+impl Segment {
+    fn start(&self) -> Result<&SegmentStart> {
+        self.records
+            .first()
+            .and_then(|r| r.start.as_ref())
+            .ok_or_else(|| Unmeasurable("missing segment start".into()))
+    }
+
+    fn head(&self) -> Result<LedgerHead> {
+        self.records
+            .last()
+            .zip(self.hashes.last())
+            .map(|(record, &hash)| LedgerHead {
+                seq: record.seq,
+                hash,
+            })
+            .ok_or_else(|| Unmeasurable("missing segment head".into()))
+    }
+}
+
+/// Reconstruct each carry from its predecessor. Only an explicit epoch
+/// boundary may include a fencing transaction after the carried rows.
 pub(super) fn verify_history(dir: &Path) -> Result<LedgerHead> {
-    let count = segments(dir)?;
-    let keys = keys_of_segments(dir, count)?;
+    verify_history_with(dir, |_, _| Ok(())).map(|(head, _)| head)
+}
+
+pub(super) fn verify_history_with(
+    dir: &Path,
+    check: impl Fn(&PublicKeys, &Put) -> Result<()>,
+) -> Result<(LedgerHead, Rows)> {
+    let keys = keys_of_segments(dir, segments(dir)?)?;
     let mut previous: Option<(LedgerHead, Sha256Digest)> = None;
-    for n in 1..=count {
+    let mut epoch = first_epoch();
+    let mut rows = Rows::default();
+    for (i, key) in keys.iter().enumerate() {
+        let n = i as u64 + 1;
         let path = segment_path(dir, n);
         let text = read(&path)?;
-        let prev = previous.map(|(head, _)| head.hash);
-        let segment = verify(&path, &text, n, &keys[n as usize - 1], prev)?;
-        // Only the last segment can end in a torn record.
-        if n < count && segment.len != text.len() as u64 {
-            return Err(Unmeasurable::at(&path, "it ends in a torn record"));
-        }
-        let first = &segment.records[0];
-        let start = first.start.as_ref();
-        let continues = match previous {
-            Some((head, digest)) => {
-                first.seq == head.seq + 1 && start.and_then(|s| s.previous_sha256) == Some(digest)
+        let segment = verify(&path, &text, n, key, previous.map(|(head, _)| head.hash))?;
+        let start = segment.start()?;
+        if let Some((head, digest)) = previous {
+            let first = segment
+                .records
+                .first()
+                .ok_or_else(|| Unmeasurable::at(&path, "empty"))?;
+            if let Some(tail) = start.prev_epoch_tail {
+                if tail != head.hash {
+                    return Err(Unmeasurable::at(&path, "different previous epoch tail"));
+                }
+                epoch = epoch
+                    .checked_add(1)
+                    .ok_or_else(|| Unmeasurable::at(&path, "epoch overflow"))?;
             }
-            None => true,
-        };
-        if !continues {
-            return Err(Unmeasurable::at(&path, "it does not continue the log"));
+            let carry = rows.carry();
+            if Some(first.seq) != head.seq.checked_add(1)
+                || start.previous_sha256 != Some(digest)
+                || start.epoch != epoch
+                || !first.puts.starts_with(&carry)
+                || first.puts[carry.len()..]
+                    .iter()
+                    .any(|p| start.prev_epoch_tail.is_none() || p.carried_from.is_some())
+            {
+                return Err(Unmeasurable::at(&path, "it does not continue the log"));
+            }
         }
-        let head = LedgerHead {
-            seq: segment.records.last().expect("never empty").seq,
-            hash: *segment.hashes.last().expect("never empty"),
-        };
-        previous = Some((head, Sha256Digest::of(text.as_bytes())));
+        for record in &segment.records {
+            for put in &record.puts {
+                // Verify seals at the original write. Later carries match the
+                // preceding state exactly. A sequence-zero carry is a signed
+                // checkpoint verified against the source history before re-rooting.
+                if !put.body.is_null() && put.carried_from.is_none() {
+                    check(key, put)?;
+                }
+            }
+        }
+        rows = rows_of(&segment.records);
+        previous = Some((segment.head()?, Sha256Digest::of(text.as_bytes())));
     }
-    Ok(previous.expect("there is a first segment").0)
+    previous
+        .map(|(head, _)| (head, rows))
+        .ok_or_else(|| Unmeasurable::at(dir, "missing history"))
 }
 
 /// The current rows, without the keys, and without changing anything.
@@ -498,9 +571,6 @@ pub(super) fn read_records(dir: &Path) -> Result<Vec<Record>> {
     let path = segment_path(dir, segment);
     let text = read(&path)?;
     let verified = verify(&path, &text, segment, &public_keys(dir)?, None)?;
-    if verified.len != text.len() as u64 {
-        return Err(Unmeasurable::at(&path, "it ends in a torn record"));
-    }
     Ok(verified.records)
 }
 
@@ -517,10 +587,9 @@ pub(super) fn rows_of(records: &[Record]) -> Rows {
 /// computer so a backup can be restored after host loss. If this fails in between, the
 /// copy is of no use, so do this before it is put into its place.
 pub(super) fn replace_key(dir: &Path) -> Result<()> {
-    let head = verify_history(dir)?;
-    let carried = read_rows(dir)?.carry();
     match Attestor::open(&read_key(dir)?) {
         Ok(prior) => {
+            let (head, rows) = verify_history_with(dir, |_, _| Ok(()))?;
             let old = prior.public_keys().digest();
             let segment = segments(dir)?;
             let text = read(&segment_path(dir, segment))?;
@@ -529,6 +598,7 @@ pub(super) fn replace_key(dir: &Path) -> Result<()> {
             let key = create_key(dir)?;
             let previous = Sha256Digest::of(text.as_bytes());
             let start = SegmentStart {
+                epoch: claimed_start(&segment_path(dir, segment))?.epoch,
                 replaces_key: Some(old),
                 authorization: Some(sign_digest(
                     &prior,
@@ -538,24 +608,25 @@ pub(super) fn replace_key(dir: &Path) -> Result<()> {
                 ..segment_start(key.public_keys(), segment + 1, Some(previous))
             };
             let record = Record {
-                seq: head.seq + 1,
+                seq: next_seq(head)?,
                 prev: head.hash,
                 at_unix_ms: now_ms(),
                 start: Some(start),
-                puts: carried,
+                puts: rows.carry(),
             };
             write_segment(dir, segment + 1, &sign(&key, &record)?.0)?;
             sync_dir(dir).map_err(|e| Unmeasurable::at(dir, e))?;
             verify_history(dir).map(drop)
         }
-        Err(BundleError::Foreign(_)) => reroot_with_new_keys(dir, carried),
+        Err(BundleError::Foreign(_)) => reroot_with_new_keys(dir),
         Err(e) => Err(Unmeasurable::at(&dir.join(KEY), e.to_string())),
     }
 }
 
-/// Start a fresh history on this computer from already-verified `carried` rows when the
-/// prior host's Secure Enclave key is unavailable (host loss).
-fn reroot_with_new_keys(dir: &Path, carried: Vec<Put>) -> Result<()> {
+/// Check inner seals while their original public keys are still available.
+/// Carry the exact rows from that replay to preserve the signed state digest.
+fn reroot_with_new_keys(dir: &Path) -> Result<()> {
+    let (_, rows) = verify_history_with(dir, super::epoch::check_sealed_row)?;
     let count = segments(dir)?;
     for n in 1..=count {
         let seg = segment_path(dir, n);
@@ -570,54 +641,57 @@ fn reroot_with_new_keys(dir: &Path, carried: Vec<Put>) -> Result<()> {
         prev: Sha256Digest::ZERO,
         at_unix_ms: now_ms(),
         start: Some(segment_start(key.public_keys(), 1, None)),
-        puts: carried,
+        puts: rows.carry(),
     };
     write_segment(dir, 1, &sign(&key, &record)?.0)?;
     sync_dir(dir).map_err(|e| Unmeasurable::at(dir, e))?;
     verify_history(dir).map(drop)
 }
 
+fn next_seq(head: LedgerHead) -> Result<u64> {
+    head.seq
+        .checked_add(1)
+        .filter(|seq| *seq <= i64::MAX as u64)
+        .ok_or_else(|| Unmeasurable("transaction sequence exhausted".into()))
+}
+
+fn stamp(meta: &fs::Metadata) -> (i64, i64, i64, i64) {
+    (
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
+
 impl Cold {
-    /// Open and verify the current segment. A record that was cut off by a crash
-    /// was never acknowledged, and is moved out of the way.
+    /// Reject incomplete as well as invalid records before opening for append.
+    /// The original bytes remain available for independent recovery.
     pub(super) fn open(dir: &Path) -> Result<Opened> {
         let key = load_key(dir)?;
         let segment = segments(dir)?;
         let path = segment_path(dir, segment);
-        let bytes = fs::read(&path).map_err(|e| Unmeasurable::at(&path, e))?;
-        // A torn record can end within a character.
-        let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
-        let text = str::from_utf8(&bytes[..complete])
-            .map_err(|_| Unmeasurable::at(&path, "it is not text"))?;
-        let verified = verify(&path, text, segment, key.public_keys(), None)?;
-        let last = verified.records.last().expect("never empty").seq;
-
-        let io = |e: io::Error| Unmeasurable::at(&path, e);
-        let file = OpenOptions::new().append(true).open(&path).map_err(io)?;
-        let tail = &bytes[complete..];
-        let torn = (!tail.is_empty()).then(|| Torn {
-            after_seq: last,
-            bytes: tail.len() as u64,
-            sha256: Sha256Digest::of(tail),
-        });
-        if let Some(torn) = &torn {
-            fs::write(dir.join(format!("torn-{}", torn.sha256)), tail).map_err(io)?;
-            file.set_len(complete as u64)
-                .and_then(|()| file.sync_all())
-                .map_err(io)?;
-        }
+        let verified = verify(&path, &read(&path)?, segment, key.public_keys(), None)?;
+        let first = verified
+            .records
+            .first()
+            .ok_or_else(|| Unmeasurable::at(&path, "empty"))?;
+        let file = OpenOptions::new()
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|e| Unmeasurable::at(&path, e))?;
         let rows = rows_of(&verified.records);
         Ok(Opened {
             cold: Self {
                 dir: dir.to_path_buf(),
                 key: Arc::new(key),
+                stamp: stamp(&file.metadata().map_err(|e| Unmeasurable::at(&path, e))?),
                 file,
                 segment,
-                head: LedgerHead {
-                    seq: last,
-                    hash: *verified.hashes.last().expect("never empty"),
-                },
-                first_seq: verified.records[0].seq,
+                epoch: verified.start()?.epoch,
+                head: verified.head()?,
+                first_seq: first.seq,
                 hashes: verified.hashes,
                 first_record_len: verified.first_record_len,
                 len: verified.len,
@@ -625,8 +699,11 @@ impl Cold {
             },
             rows,
             records: verified.records,
-            torn,
         })
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub fn head(&self) -> LedgerHead {
@@ -682,7 +759,7 @@ impl Cold {
 
     /// Check that the open file is still the one that has the name of the current segment, and
     /// that it ends at `len`. What is appended to any other could not be read again.
-    fn check_tail(&self, len: u64) -> Result<()> {
+    fn check_tail(&self, len: u64) -> Result<fs::Metadata> {
         let path = segment_path(&self.dir, self.segment);
         let io = |e: io::Error| Unmeasurable::at(&path, e);
         let open = self.file.metadata().map_err(io)?;
@@ -697,18 +774,32 @@ impl Cold {
             let why = format!("it has {} bytes instead of {len}", open.len());
             return Err(Unmeasurable::at(&path, why));
         }
-        Ok(())
+        Ok(open)
     }
 
-    /// Like [`Self::check_tail`], before anything is added. If this fails, the log is not
-    /// written to any more until it was verified again.
     fn check_unchanged(&mut self) -> Result<()> {
-        self.check_tail(self.len)
-            .inspect_err(|_| self.intact = false)
+        let check = self.check_tail(self.len).and_then(|meta| {
+            if stamp(&meta) != self.stamp {
+                let path = segment_path(&self.dir, self.segment);
+                let verified = verify(
+                    &path,
+                    &read(&path)?,
+                    self.segment,
+                    self.key.public_keys(),
+                    None,
+                )?;
+                if verified.head()? != self.head {
+                    return Err(Unmeasurable::at(&path, "the current segment changed"));
+                }
+                self.stamp = stamp(&meta);
+            }
+            Ok(())
+        });
+        check.inspect_err(|_| self.intact = false)
     }
 
     pub(super) fn append(&mut self, puts: &[Put]) -> Result<Appended> {
-        let record = self.next(None, puts);
+        let record = self.next(None, puts)?;
         let (line, hash) = sign(&self.key, &record)?;
         self.check_unchanged()?;
         let end = self.len + line.len() as u64;
@@ -718,6 +809,9 @@ impl Cold {
             .and_then(|()| self.file.sync_all())
             .map_err(|e| Unmeasurable::at(&segment_path(&self.dir, self.segment), e))
             .and_then(|()| self.check_tail(end));
+        if let Ok(meta) = &written {
+            self.stamp = stamp(meta);
+        }
         if let Err(e) = written {
             // The caller is told that this failed, so nothing of it may stay. A file that was
             // cut meanwhile is not made longer, which would only fill it with zeros.
@@ -742,25 +836,41 @@ impl Cold {
         })
     }
 
-    fn next(&self, start: Option<SegmentStart>, puts: &[Put]) -> Record {
-        Record {
-            seq: self.head.seq + 1,
+    fn next(&self, start: Option<SegmentStart>, puts: &[Put]) -> Result<Record> {
+        Ok(Record {
+            seq: next_seq(self.head)?,
             prev: self.head.hash,
             at_unix_ms: now_ms(),
             start,
             puts: puts.to_vec(),
-        }
+        })
     }
 
     /// Start the next segment, with `carried` in its first record.
-    pub(super) fn rotate(&mut self, carried: &[Put]) -> Result<Appended> {
+    pub(super) fn rotate(&mut self, carried: &[Put], rollover: bool) -> Result<Appended> {
         // The next segment names the digest of this one, which has to be that of all of it.
         self.check_unchanged()?;
         let old = segment_path(&self.dir, self.segment);
-        let digest = Sha256Digest::of(&fs::read(&old).map_err(|e| Unmeasurable::at(&old, e))?);
+        let text = read(&old).inspect_err(|_| self.intact = false)?;
+        let verified = verify(&old, &text, self.segment, self.key.public_keys(), None)
+            .inspect_err(|_| self.intact = false)?;
+        if verified.head()? != self.head {
+            self.intact = false;
+            return Err(Unmeasurable::at(&old, "the current segment changed"));
+        }
+        let digest = Sha256Digest::of(text.as_bytes());
         let segment = self.segment + 1;
-        let start = segment_start(self.key.public_keys(), segment, Some(digest));
-        let record = self.next(Some(start), carried);
+        let mut start = segment_start(self.key.public_keys(), segment, Some(digest));
+        start.epoch = self.epoch;
+        if rollover {
+            start.epoch = self
+                .epoch
+                .checked_add(1)
+                .ok_or_else(|| Unmeasurable("epoch exhausted".into()))?;
+            start.prev_epoch_tail = Some(self.head.hash);
+        }
+        let epoch = start.epoch;
+        let record = self.next(Some(start), carried)?;
         let (line, hash) = sign(&self.key, &record)?;
         if let Err((e, persisted)) = write_segment_checked(&self.dir, segment, &line) {
             if persisted {
@@ -771,13 +881,19 @@ impl Cold {
         // The new segment is there, and is what everybody continues with.
         let path = segment_path(&self.dir, segment);
         let opened = OpenOptions::new().append(true).open(&path);
-        self.file = opened.map_err(|e| {
-            self.intact = false;
-            Unmeasurable::at(&path, e)
-        })?;
+        self.file = opened
+            .and_then(|file| {
+                self.stamp = stamp(&file.metadata()?);
+                Ok(file)
+            })
+            .map_err(|e| {
+                self.intact = false;
+                Unmeasurable::at(&path, e)
+            })?;
         // Only a reminder; the digest is what protects it.
         let _ = fs::set_permissions(&old, Permissions::from_mode(0o400));
         self.segment = segment;
+        self.epoch = epoch;
         self.first_seq = record.seq;
         self.hashes = vec![hash];
         self.first_record_len = line.len() as u64;
@@ -800,6 +916,33 @@ pub(super) fn position(dir: &Path) -> Result<(u64, u64)> {
     let path = segment_path(dir, segment);
     let meta = fs::metadata(&path).map_err(|e| Unmeasurable::at(&path, e))?;
     Ok((segment, meta.len()))
+}
+
+#[test]
+fn signed_epoch_start_must_continue_both_the_tail_and_the_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spine");
+    let spine = super::Spine::create(&path).unwrap();
+    spine.transact(|tx| tx.put("s", "k", &1)).unwrap();
+    spine.continue_as_new_epoch().unwrap();
+    let file = segment_path(&path, 2);
+    let original = read(&file).unwrap();
+    let line: Line = serde_json::from_str(&original).unwrap();
+    let record: Record = serde_json::from_str(line.record.get()).unwrap();
+    for change in 0..3 {
+        let mut changed = record.clone();
+        let start = changed.start.as_mut().unwrap();
+        match change {
+            0 => start.prev_epoch_tail = Some(Sha256Digest::ZERO),
+            1 => start.epoch += 1,
+            _ => changed.puts.clear(),
+        }
+        let (signed, _) = sign(&spine.sealer(), &changed).unwrap();
+        fs::write(&file, signed).unwrap();
+        assert!(verify_history(&path).is_err());
+    }
+    fs::write(file, original).unwrap();
+    assert_eq!(verify_history(&path).unwrap(), spine.head());
 }
 
 #[test]
@@ -874,7 +1017,7 @@ fn carried_flights_survive_sequence_zero_and_republished_digests() {
     assert!(second > first);
     drop(spine);
     fs::remove_file(path.join("hot.sqlite")).unwrap();
-    reroot_with_new_keys(&path, read_rows(&path).unwrap().carry()).unwrap();
+    reroot_with_new_keys(&path).unwrap();
     let restored = super::Spine::open(&path).unwrap();
     assert_eq!(restored.head().seq, 0);
     assert!(
@@ -902,6 +1045,58 @@ fn carried_flights_survive_sequence_zero_and_republished_digests() {
 }
 
 #[test]
+fn restore_drill_checks_receipts_under_their_original_keys_across_host_loss() {
+    use super::Spine;
+    use crate::engine::model::stream;
+    use ivm_proto::{Epoch, ExecutionId, Receipt, TaskId, WagLedger};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spine");
+    let ledger = WagLedger::create(dir.path().join("ledger")).unwrap();
+    let artifacts = dir.path().join("artifacts");
+    let source = Spine::create(&path).unwrap();
+    let receipt = Receipt {
+        task: TaskId::new("task").unwrap(),
+        branch: ExecutionId::new("branch").unwrap(),
+        epoch: Epoch(1),
+        artifact: Sha256Digest::of(b"artifact"),
+        experience_id: Sha256Digest::of(b"experience"),
+        at_unix_ms: 1,
+    }
+    .seal(&*source.sealer())
+    .unwrap();
+    let write = |spine: &Spine| {
+        spine
+            .transact(|tx| tx.put(stream::RECEIPT, "task", &receipt))
+            .unwrap();
+    };
+    write(&source);
+    let state = source.state_digest();
+    drop(source);
+    fs::remove_file(path.join("hot.sqlite")).unwrap();
+    // Even the last key of the source history differs from the receipt's signer.
+    replace_key(&path).unwrap();
+    reroot_with_new_keys(&path).unwrap();
+    let restored = Spine::open(&path).unwrap();
+    assert_eq!(restored.state_digest(), state);
+    assert!(receipt.verified(&*restored.sealer()).is_err());
+    let drill = || restored.restore_drill(&ledger, &artifacts);
+    assert_eq!(drill().unwrap().head_digest, restored.head().hash);
+    restored.rotate().unwrap();
+    restored.continue_as_new_epoch().unwrap();
+    assert_eq!(drill().unwrap().verified_epochs, 2);
+
+    // The same bytes as a new write must have the new host's seal.
+    write(&restored);
+    let head = restored.head();
+    assert_eq!(verify_history(&path).unwrap(), head);
+    assert!(drill().is_err());
+    drop(restored);
+    assert!(reroot_with_new_keys(&path).is_err());
+    assert_eq!(verify_history(&path).unwrap(), head);
+}
+
+#[test]
 fn reroot_with_new_keys_preserves_state_under_fresh_root() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spine");
@@ -923,8 +1118,7 @@ fn reroot_with_new_keys_preserves_state_under_fresh_root() {
         }
     }
 
-    let carried = read_rows(&path).unwrap().carry();
-    reroot_with_new_keys(&path, carried).unwrap();
+    reroot_with_new_keys(&path).unwrap();
     let new_root = root(&path).unwrap();
     assert_ne!(new_root, old_root);
     let reopened = super::Spine::open(&path).unwrap();

@@ -348,6 +348,16 @@ impl Service {
                 parse::<rpc::NoParams>(params)?;
                 encode(engine.status(&caller)?)
             }
+            "spine.rollover_epoch" => {
+                require_operator(&caller)?;
+                parse::<rpc::NoParams>(params)?;
+                encode(engine.rollover_epoch()?)
+            }
+            "spine.restore_drill" => {
+                require_operator(&caller)?;
+                parse::<rpc::NoParams>(params)?;
+                encode(engine.restore_drill()?)
+            }
             "admin.backup" => {
                 require_operator(&caller)?;
                 let p: rpc::BackupParams = parse(params)?;
@@ -440,6 +450,16 @@ impl Service {
                 let req: ExecRequest = parse(params)?;
                 let receipt = engine.exec(caller, &req);
                 encode(receipt.map_err(|e| explained(e, &req.vm, None, Some(&req.grant_jti)))?)
+            }
+            "vm.patch_lines" => {
+                let p: rpc::PatchLinesParams = parse(params)?;
+                let receipt = engine.patch_lines(caller, &p);
+                encode(receipt.map_err(|e| explained(e, &p.vm, None, Some(&p.grant_jti)))?)
+            }
+            "vm.write_chunk" => {
+                let p: rpc::WriteChunkParams = parse(params)?;
+                let receipt = engine.write_chunk(caller, &p);
+                encode(receipt.map_err(|e| explained(e, &p.vm, None, Some(&p.grant_jti)))?)
             }
             "vm.tap_read" => {
                 let p: rpc::TapReadParams = parse(params)?;

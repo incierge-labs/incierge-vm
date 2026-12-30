@@ -40,7 +40,7 @@ impl From<Unmeasurable> for VmError {
 
 type Result<T> = std::result::Result<T, VmError>;
 
-const PUT_BACK: &str = "the machine was put back";
+pub(super) const PUT_BACK: &str = "the machine was put back";
 const ROLLED_BACK: &str = "the VM was rolled back";
 
 /// A VM that is ready for use.
@@ -96,7 +96,9 @@ fn registered_task(c: &Change<'_, '_>, lineage: &[String]) -> Refusable<Option<T
 /// A task ID cannot contain a colon. Only the exact version recorded by
 /// registration belongs to it, even if another grant shares the prefix.
 fn task_for_grant(c: &Change<'_, '_>, jti: &str) -> Refusable<Option<Task>> {
-    let name = jti.strip_prefix(GRANT_PREFIX).expect("task grant");
+    let name = jti
+        .strip_prefix(GRANT_PREFIX)
+        .ok_or_else(|| ActionableRefusal::unmeasurable("invalid task grant"))?;
     let id = name.split_once(':').map_or(name, |(id, _)| id);
     let task = c.tx.get::<Task>(stream::TASK, id)?;
     Ok(task.filter(|t| t.owns_grant && t.grant_jti == jti))
@@ -183,7 +185,7 @@ impl Engine {
 
     /// The row of a VM that exists, if the caller may use it. Once this has
     /// returned it, no other VM can get the name.
-    fn live_vm(&self, caller: &Caller, vm: &VmId) -> Result<VmRow> {
+    pub(super) fn live_vm(&self, caller: &Caller, vm: &VmId) -> Result<VmRow> {
         let row = self.vm_row(caller, vm)?;
         let row = row.filter(|row| row.state == VmState::Live);
         row.ok_or_else(|| BackendError::VmNotFound(vm.clone()).into())
@@ -241,7 +243,7 @@ impl Engine {
 
     /// Check that the grant with this lineage is paid for by the budget of
     /// `task`, and may be spent by the caller, who works on it.
-    fn check_grant_of(
+    pub(super) fn check_grant_of(
         &self,
         c: &mut Change<'_, '_>,
         caller: &Caller,
@@ -384,7 +386,7 @@ impl Engine {
     /// Use a grant for what the host does itself. Fails if it is that of an agent.
     pub(crate) fn keep_grant(&self, jti: &str) -> Refusable<()> {
         self.ledger.status(jti)?;
-        let host = AgentId::new(super::HOST).expect("it consists of letters");
+        let host = AgentId::new(super::HOST).map_err(|_| internal("invalid host identity"))?;
         let holders = BTreeSet::from([host]);
         self.change(|c| {
             let known: Option<GrantRow> = c.tx.get(stream::GRANT, jti)?;
@@ -402,10 +404,13 @@ impl Engine {
 
     /// Refuse to copy the keys of the control plane into a VM.
     fn check_source(&self, source: &Path) -> Refusable<()> {
-        // If it cannot be resolved, the backend cannot use it either.
-        let Ok(resolved) = source.canonicalize() else {
-            return Ok(());
-        };
+        let resolved = state::source_directory(source).map_err(|e| {
+            invalid(format!(
+                "cannot check source {} against the control directory: {e}",
+                source.display()
+            ))
+        })?;
+        self.egress.check_source(&resolved)?;
         let control = self.layout.dir().canonicalize().map_err(|e| {
             ActionableRefusal::unmeasurable(format!("{}: {e}", self.layout.dir().display()))
         })?;
@@ -695,7 +700,7 @@ impl Engine {
         require_operator(caller)?;
         // The same peer without its token must never inherit the VM.
         let host = Caller {
-            agent: AgentId::new(super::HOST).expect("reserved name"),
+            agent: AgentId::new(super::HOST).map_err(|_| internal("invalid host identity"))?,
             operator: true,
         };
         self.provision(&host, spec, None, Some(destinations))
@@ -708,7 +713,7 @@ impl Engine {
         task: Option<&TaskId>,
         management: Option<ivm_proto::backend::Destinations>,
     ) -> Result<NewVm> {
-        if let Some(source) = &spec.source {
+        for source in spec.source.iter().chain(&spec.dependency_source) {
             self.check_source(source)?;
         }
         let (agent, jti) = (&caller.agent, &spec.grant_jti);
@@ -861,6 +866,36 @@ impl Engine {
             self.check_grant_of(c, caller, &task, &lineage)?;
             Ok(task.constraints.deadline_unix)
         })?;
+        let watcher = Arc::new(self.watcher(&request.vm));
+        let (result, refused) =
+            self.run_command(caller, &execution, lineage, deadline, request, &watcher);
+        // Before the VM gets another execution, which starts from there.
+        let recorded = self.record_command(&request.vm, &execution, result.as_ref(), &watcher);
+        // Only then can the machine be another than before.
+        if !matches!(&result, Ok(receipt) if receipt.exit_code.is_some()) {
+            self.follow_vm(&request.vm, PUT_BACK)?;
+        }
+        recorded?;
+        if let Some(refusal) = refused {
+            return Err(refusal.into());
+        }
+        Ok(result?)
+    }
+
+    /// Have the backend run a command of `execution`, whose task ends at `deadline`. If it was
+    /// the control plane that has kept it from starting, this also returns why.
+    pub(super) fn run_command(
+        &self,
+        caller: &Caller,
+        execution: &ExecutionId,
+        lineage: Vec<String>,
+        deadline: Option<u64>,
+        request: &ExecRequest,
+        watcher: &Arc<Watcher>,
+    ) -> (
+        std::result::Result<ExecReceipt, BackendError>,
+        Option<ActionableRefusal>,
+    ) {
         let mut request = request.clone();
         if let Some(deadline) = deadline {
             let now = since_epoch().as_millis() as u64;
@@ -869,28 +904,17 @@ impl Engine {
         // It may have to wait for others there, so the backend looks at the clock again, and
         // asks whether the execution may still act, and spend the grant.
         let refused = Arc::new(Mutex::new(None));
-        let check = self.start_check(&execution, caller, lineage, &refused);
-        let watcher = Arc::new(self.watcher(&request.vm));
+        let check = self.start_check(execution, caller, lineage, &refused);
         let result = state::checked(check, || {
-            state::watched(Arc::clone(&watcher), || {
+            state::watched(Arc::clone(watcher), || {
                 state::until(deadline, || self.backend.exec(&request))
             })
         });
-        // Before the VM gets another execution, which starts from there.
-        let recorded = self.record_command(&request.vm, &execution, result.as_ref(), &watcher);
-        // Only then can the machine be another than before.
-        if !matches!(&result, Ok(receipt) if receipt.exit_code.is_some()) {
-            self.follow_vm(&request.vm, PUT_BACK)?;
-        }
-        recorded?;
         let refused = refused
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(refusal) = refused {
-            return Err(refusal.into());
-        }
-        Ok(result?)
+        (result, refused)
     }
 
     /// The charge, receipt and flight are one decision. Evidence storage can
@@ -993,15 +1017,17 @@ impl Engine {
     /// Has the execution of `vm` fenced before the backend puts its machine back by itself, as
     /// after a command that ran out of time. If that cannot be recorded, the backend must not
     /// do it: see [`Self::fence_vm`].
-    fn watcher(&self, vm: &VmId) -> Watcher {
+    pub(super) fn watcher(&self, vm: &VmId) -> Watcher {
         let (this, vm) = (self.this.clone(), vm.clone());
-        Watcher::new(move || {
+        let mut watcher = Watcher::new(move || {
             let fenced = match this.upgrade() {
                 Some(engine) => engine.fence_vm(&vm),
                 None => Err(internal("the control plane is gone")),
             };
             fenced.map_err(|refusal| std::io::Error::other(refusal.to_string()).into())
-        })
+        });
+        watcher.protected_files = self.egress.credential_files().map(Path::to_owned).collect();
+        watcher
     }
 
     /// Checks that `execution` may still act when its command starts, and that `caller` may
@@ -1059,7 +1085,7 @@ impl Engine {
     /// If the backend has put the VM on another execution, record that. What the
     /// old one has asked for is dropped, as the machine may ask for it again. If it has not,
     /// the old one goes on.
-    fn follow_vm(&self, vm: &VmId, reason: &str) -> Refusable<()> {
+    pub(super) fn follow_vm(&self, vm: &VmId, reason: &str) -> Refusable<()> {
         let Ok(branch) = self.backend.identity(vm) else {
             return Ok(());
         };
@@ -1153,6 +1179,7 @@ impl Engine {
         self.with_vm(vm, || {
             // Ownership may have changed while waiting for the machine.
             self.check_rollback(caller, &self.live_vm(caller, vm)?, to)?;
+            self.forget_chunks(vm);
             // An earlier one may not have been recorded.
             self.follow_vm(vm, ROLLED_BACK)?;
             self.fence_vm(vm)?;
@@ -1259,6 +1286,7 @@ impl Engine {
                 Ok(()) | Err(BackendError::VmNotFound(_)) => {}
                 Err(e) => return Err(e.into()),
             }
+            self.forget_chunks(vm);
             Ok(self.change(|c| {
                 self.end_record(c, &row, "vm.destroy")?;
                 c.vm_is_gone(vm, "the VM was destroyed")

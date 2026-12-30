@@ -42,6 +42,8 @@ pub(crate) struct RestoredOmissions {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct FlightIndex {
     pub latest: HashMap<VmId, Latest>,
+    /// Each execution inherits the root opening capture, including any gap.
+    initial: HashMap<ExecutionId, Option<Sha256Digest>>,
     pub outcome: HashMap<VmId, String>,
     pub prompts: HashMap<TaskId, bool>,
     pub incomplete: HashSet<ExecutionId>,
@@ -54,6 +56,10 @@ pub(crate) struct FlightIndex {
 }
 
 impl FlightIndex {
+    pub fn opening(&self, execution: &ExecutionId) -> Option<Sha256Digest> {
+        self.initial.get(execution).copied().flatten()
+    }
+
     pub fn checked(&self) -> Result<&Self> {
         if self.invalid {
             return Err(Unmeasurable("invalid flight or pruning row".into()));
@@ -112,6 +118,8 @@ impl FlightIndex {
                     | "task.resume"
                     | "task.handoff"
                     | "vm.exec"
+                    | "vm.patch_lines"
+                    | "vm.write_chunk"
                     | "vm.snapshot"
                     | "before_destroy"
                     | "vm.submit"
@@ -138,7 +146,26 @@ impl FlightIndex {
             }
         }
         if let Some(id) = &r.execution {
-            if matches!(r.event.as_str(), "vm.exec" | "vm.rollback") && r.state == "unmeasurable" {
+            match r.event.as_str() {
+                "vm.create" => {
+                    let opening = r
+                        .blobs
+                        .get("tree")
+                        .filter(|_| !r.blobs.contains_key("unmeasurable"))
+                        .map(|tree| tree.body.sha256);
+                    self.initial.entry(id.clone()).or_insert(opening);
+                }
+                "vm.fork" | "vm.rollback" | "task.resume" => {
+                    let opening = r.parent.as_ref().and_then(|parent| self.opening(parent));
+                    self.initial.entry(id.clone()).or_insert(opening);
+                }
+                _ => {}
+            }
+            if matches!(
+                r.event.as_str(),
+                "vm.exec" | "vm.patch_lines" | "vm.write_chunk" | "vm.rollback"
+            ) && r.state == "unmeasurable"
+            {
                 self.incomplete.insert(id.clone());
             }
             if matches!(r.event.as_str(), "vm.submit" | "task.verify")
@@ -181,5 +208,46 @@ impl FlightIndex {
             .values()
             .flatten()
             .filter_map(|(id, r)| self.retained(id, r).then_some(*id))
+    }
+}
+
+#[test]
+fn descendants_never_replace_a_missing_or_unmeasurable_opening() {
+    use ivm_proto::{MediaType, TypedBlobRef};
+    use serde_json::json;
+
+    let tree = |bytes| Blob {
+        body: TypedBlobRef::of(bytes, MediaType::octets()),
+        redacted: false,
+    };
+    let root = tree(b"opening");
+    for (blobs, expected) in [
+        (json!({"tree": root}), Some(root.body.sha256)),
+        (json!({"tree": root, "unmeasurable": tree(b"gap")}), None),
+        (json!({}), None),
+    ] {
+        let mut index = FlightIndex::default();
+        let mut parent = None;
+        for (n, event) in [
+            "vm.create",
+            "vm.rollback",
+            "task.resume",
+            "vm.fork",
+            "vm.fork",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = ExecutionId::mint();
+            let row = json!({
+                "sequence": n, "at_unix_ms": 0, "task": "task", "epoch": 1,
+                "vm": format!("vm{n}"), "execution": id, "parent": parent,
+                "event": event, "state": "live",
+                "blobs": if n == 0 { blobs.clone() } else { json!({"tree": tree(b"later")}) },
+            });
+            index.apply(stream::FLIGHT, &format!("{n:020}/0"), &row);
+            assert_eq!(index.checked().unwrap().opening(&id), expected, "{event}");
+            parent = Some(id);
+        }
     }
 }

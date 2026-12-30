@@ -330,6 +330,16 @@ impl Engine {
                     e => PerformError::Unknown(e.to_string()),
                 });
         }
+        if self.egress.contains(&op.capability) {
+            let execution = self
+                .spine
+                .get::<Execution>(stream::EXECUTION, op.execution.as_str())
+                .map_err(|_| refused("unreadable egress execution".into()))?
+                .ok_or_else(|| refused("missing egress execution".into()))?;
+            return self
+                .egress
+                .dispatch(&execution.identity, op, &request, &self.ledger, permit);
+        }
         let capability = self
             .capabilities
             .get(&op.capability)

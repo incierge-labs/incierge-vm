@@ -38,6 +38,7 @@ pub(super) const DERIVED_PREFIX: &str = "sub-";
 
 /// A call that has passed all checks.
 pub(super) struct Context {
+    spine_epoch: u64,
     pub(super) execution: Execution,
     pub(super) task: Task,
     caller: Caller,
@@ -56,6 +57,7 @@ pub(super) struct Context {
 
 /// Retry the second transaction without repeating the external operation.
 pub(super) struct Completion {
+    spine_epoch: u64,
     request: Sha256Digest,
     result: Refusable<(IntentOutcome, Option<Sha256Digest>)>,
     paid_before: u64,
@@ -147,9 +149,10 @@ impl Engine {
             self.settle_left_over()?;
             self.retry_completion(caller, frame, request)?;
         }
-        // Hold the VM lock across physical admission and the signed resume.
-        // A capacity refusal must leave the execution suspended and retryable.
-        if frame.intent_op == IntentOp::Resume {
+        // Keep the state transition and backend work under the same VM lock.
+        // Suspend must seal the workspace only after an edit has finished or
+        // rolled back. Resume must leave a capacity refusal retryable.
+        if matches!(frame.intent_op, IntentOp::Suspend | IntentOp::Resume) {
             let vm = self.change(|c| {
                 Ok(c.execution(&frame.execution_id)?
                     .identity
@@ -331,6 +334,7 @@ impl Engine {
                 };
                 c.tx.put(stream::CALL, &key, &call)?;
                 return Ok(Step::Perform(Box::new(Context {
+                    spine_epoch: c.tx.epoch(),
                     op_id: op_id(id, frame.call_seq, &request),
                     execution,
                     task,
@@ -384,6 +388,7 @@ impl Engine {
             self.check_may_spend(c, caller, &lineage)?;
         }
         let mut context = Context {
+            spine_epoch: c.tx.epoch(),
             op_id: op_id(id, frame.call_seq, &request),
             execution,
             task,
@@ -395,7 +400,7 @@ impl Engine {
             payment_floor: Cell::new(None),
         };
         let done = match op {
-            Discover | Observe => unreachable!("answered above"),
+            Discover | Observe => return Err(internal("read intent reached dispatch")),
             Invoke => {
                 let capability = self.capability(&context, frame, false)?;
                 if capability.info().reversibility == EffectClass::Irreversible {
@@ -511,7 +516,7 @@ impl Engine {
             IntentOp::Reconcile => IntentOutcome::Reconciled {
                 effects: self.reconcile_task(&context.task.id)?,
             },
-            _ => unreachable!("done in one transaction"),
+            _ => return Err(internal("unexpected deferred operation")),
         };
         Ok((outcome, None))
     }
@@ -526,6 +531,7 @@ impl Engine {
         let id = &frame.execution_id;
         let key = call_key(id, frame.call_seq);
         let mut completion = Completion {
+            spine_epoch: context.spine_epoch,
             request: context.request,
             result,
             paid_before: context.paid_micro_usd,
@@ -538,7 +544,7 @@ impl Engine {
             |c| self.record_completion(c, frame, &completion),
             |()| committed = true,
         ) {
-            if committed {
+            if committed || e.refusal_code == RefusalCode::StaleEpoch {
                 return Err(e);
             }
             // The bytes themselves are already in the artifact store.
@@ -598,6 +604,16 @@ impl Engine {
     ) -> Refusable<()> {
         let id = &frame.execution_id;
         let key = call_key(id, frame.call_seq);
+        // Rollover can retire this execution while a capability is outside
+        // the writer. Never recreate a discarded call from its late answer.
+        // An unrecorded charge must still be reconciled on the error path.
+        if c.tx.epoch() != done.spine_epoch
+            && done.unrecorded == 0
+            && !matches!(frame.intent_op, IntentOp::Commit | IntentOp::Reconcile)
+        {
+            let identity = c.execution(id)?.identity;
+            check_epoch(&c.task(&identity.task)?, identity.epoch)?;
+        }
         match &done.result {
             Ok((outcome, output)) => {
                 let recorded = match outcome {
@@ -762,7 +778,23 @@ impl Engine {
                     None => None,
                 };
                 let verdict = submission.map(|s| s.verdict);
-                json!({"operation": op, "verdict": verdict})
+                let mut state = json!({"operation": op, "verdict": verdict});
+                if self.egress.contains(&op.capability)
+                    && op.state == OperationState::Performed
+                    && op.origin == Origin::Agent
+                    && !op.delegate
+                    && op.execution == *execution.identity.branch.execution()
+                    && let Some(result) = op.result
+                {
+                    let mut output = self.artifacts.get(&result)?;
+                    // Check against the current host credentials too, in case
+                    // the service changed since this result was recorded.
+                    ivm_devices::redact(&mut output, self.egress.secrets());
+                    state["output"] = Value::String(String::from_utf8(output).map_err(|_| {
+                        ActionableRefusal::unmeasurable("invalid egress response text")
+                    })?);
+                }
+                state
             }
             ObservePayload::Artifact { artifact } => {
                 check_works_on(execution, task)?;
@@ -793,7 +825,17 @@ impl Engine {
         frame: &IntentFrame,
         delegate: bool,
     ) -> Refusable<std::sync::Arc<dyn Capability>> {
-        let id = frame.capability_id.as_ref().expect("the frame was checked");
+        let id = frame
+            .capability_id
+            .as_ref()
+            .ok_or_else(|| invalid("missing capability"))?;
+        if self.egress.contains(id) {
+            self.egress.check_request(
+                &context.execution.identity,
+                &context.caller.agent,
+                &frame.payload_bytes,
+            )?;
+        }
         let found = self.capabilities.get(id);
         let found = found.ok_or_else(|| not_found(format!("there is no capability {id}")))?;
         let info = found.info();
@@ -1181,12 +1223,7 @@ impl Engine {
                 "outputs": output.refs,
             });
             let bytes = serde_json::to_vec(&verdict).map_err(|e| internal(e.to_string()))?;
-            let digest = output.add(
-                "verdict",
-                bytes,
-                ivm_proto::MediaType::new("application/json").unwrap(),
-                false,
-            );
+            let digest = output.add("verdict", bytes, ivm_proto::MediaType::json(), false);
             submission.experience = Some(c.learn(&now, &submission, &judgment, digest)?);
             c.reuse_result(&submission.execution, Some(judgment.verdict))?;
             record.experience_id = submission.experience;
@@ -1649,6 +1686,44 @@ mod tests {
     }
 
     #[test]
+    fn suspend_waits_for_the_workspace_before_changing_execution_state() {
+        let s = Setup::new();
+        let mut frame = s.frame.clone();
+        frame.intent_op = IntentOp::Suspend;
+        frame.capability_id = None;
+        frame.payload_bytes = br#"{"reason":"pause","wake_on":null}"#.to_vec();
+        let execution = || {
+            s.engine
+                .change(|c| c.execution(&frame.execution_id))
+                .unwrap()
+        };
+        let vm = execution().identity.branch.vm().clone();
+        std::thread::scope(|scope| {
+            let pending = s.engine.with_vm(&vm, || {
+                let pending = scope.spawn(|| s.engine.call(&s.me, &frame));
+                // Wait for the caller to join the lock holder and the map.
+                // An unlocked suspend would complete while the edit still owns the VM.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while Arc::strong_count(&s.engine.vm_locks.lock().unwrap()[&vm]) < 3 {
+                    assert!(!pending.is_finished(), "suspended during the edit");
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "suspend did not queue"
+                    );
+                    std::thread::yield_now();
+                }
+                assert_eq!(execution().state, ExecutionState::Active);
+                pending
+            });
+            assert_eq!(
+                pending.join().unwrap().unwrap(),
+                IntentOutcome::Suspended { wake_on: None }
+            );
+        });
+        assert_eq!(execution().state, ExecutionState::Suspended);
+    }
+
+    #[test]
     fn grant_reassignment_fences_new_calls_and_calls_waiting_to_charge() {
         let s = Setup::new();
         let operator = Caller {
@@ -1693,6 +1768,30 @@ mod tests {
         assign(AgentId::new("other").unwrap());
         assert_eq!(s.engine.call(&s.me, &authorize).unwrap(), outcome);
         assert_eq!(s.ledger.grants().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rollover_fences_late_completion_without_refunding_its_charge() {
+        let s = Setup::new();
+        let context = s.begin();
+        let answer = s.engine.perform(&context, &s.frame).unwrap();
+        let paid = s.ledger.status("root").unwrap().spent_micro_usd;
+        assert_eq!(paid, 10);
+        let checkpoint = s.engine.rollover_epoch().unwrap();
+        let err = s.engine.finish(&context, &s.frame, Ok(answer)).unwrap_err();
+        assert_eq!(err.refusal_code, RefusalCode::StaleEpoch);
+        assert_eq!(s.engine.spine.head(), checkpoint.head);
+        let replay = s.engine.call(&s.me, &s.frame).unwrap_err();
+        assert_eq!(replay.refusal_code, RefusalCode::StaleEpoch);
+        assert_eq!(s.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(s.ledger.status("root").unwrap().spent_micro_usd, paid);
+        assert!(
+            s.engine
+                .spine
+                .list::<Call>(stream::CALL)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -355,7 +355,8 @@ fn supervise(
             .flatten()
             .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
             .collect();
-        let tick = Timespec::try_from(remaining.min(POLL)).expect("a few milliseconds");
+        let tick = Timespec::try_from(remaining.min(POLL))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid poll interval"))?;
         match poll(&mut fds, Some(&tick)) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(e) => return Err(e.into()),

@@ -93,7 +93,11 @@ impl StdioPeer {
         }
         let mut child = PeerProcess(command.spawn()?);
         let pid = child.0.id();
-        let mut pipe = child.0.stdin.take().expect("it is piped");
+        let mut pipe = child
+            .0
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("missing input pipe"))?;
         rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK)?;
         let (stdin, outgoing) = mpsc::channel::<Outgoing>();
         launch(
@@ -106,7 +110,13 @@ impl StdioPeer {
                 }
             }),
         )?;
-        let mut stdout = BufReader::new(child.0.stdout.take().expect("it is piped"));
+        let mut stdout = BufReader::new(
+            child
+                .0
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("missing output pipe"))?,
+        );
         let (sender, lines) = mpsc::sync_channel(MAX_WAITING);
         let listening = Arc::new(());
         let is_heard = Arc::downgrade(&listening);
@@ -330,7 +340,7 @@ pub(crate) fn write_until(
 }
 
 /// Write all of it, but only until `deadline`.
-fn write_within(
+pub(crate) fn write_within(
     stream: &TcpStream,
     bytes: &[u8],
     deadline: Instant,
@@ -457,6 +467,25 @@ impl Message {
             body,
         })
     }
+}
+
+/// A single response to a worker request. Discard headers except for the
+/// media type, and refuse ambiguous framing, compression and redirects.
+pub(crate) fn read_egress_response(stream: impl Read) -> io::Result<(String, Vec<u8>)> {
+    let message = Message::parse(BufReader::new(stream), true)?;
+    if !status_of(&message.first_line).is_some_and(|status| status.starts_with('2'))
+        || message.headers.contains_key("content-encoding")
+        || message.headers.contains_key("transfer-encoding")
+            == message.headers.contains_key("content-length")
+    {
+        return Err(malformed("unconfirmed response"));
+    }
+    let media = message
+        .headers
+        .get("content-type")
+        .and_then(|v| v.split(';').next())
+        .ok_or_else(|| malformed("no media type"))?;
+    Ok((media.trim().to_ascii_lowercase(), message.body))
 }
 
 /// The status in the first line of a response, if that is one of HTTP/1.

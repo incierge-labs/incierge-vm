@@ -54,12 +54,38 @@ fn run(hw: &LinuxVmmBackend, vm: &VmId, cmd: &str, code: i32) -> ExecReceipt {
 
 fn spec(id: &VmId, path: PathBuf) -> VmSpec {
     VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id: id.clone(),
         source: Some(path),
         vcpus: 1,
         memory_bytes: RAM_BYTES as u64,
         grant_jti: "dev".into(),
     }
+}
+
+const VENDOR_CHECK: &str = r#"test "$IVM_VENDOR_DIR" = /vendor
+test "$(cat /vendor/library)" = original
+test "$(stat -c %a /vendor/library)" = 444
+test "$(stat -c %a /vendor)" = 555
+python3 - <<'PYTHON'
+import errno, os
+assert os.getuid() == 0
+for path in ('/vendor/library','/vendor/new'):
+    try:
+        open(path,'wb')
+    except OSError as e:
+        assert e.errno == errno.EROFS, e
+    else:
+        raise AssertionError(path)
+PYTHON
+"#;
+
+fn check_sync(hw: &LinuxVmmBackend, vm: &VmId, delta: bool) {
+    let events = hw.tap_read(vm, 0).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&events.last().unwrap().payload).unwrap();
+    assert_eq!(payload["delta"], delta, "{payload}");
 }
 
 #[test]
@@ -114,7 +140,18 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
     let start = || LinuxVmmBackend::new(&state, ledger.clone(), &kernel, &archive);
     let hw = start().unwrap();
     let (a, b) = (VmId::mint(), VmId::mint());
-    hw.create(&spec(&a, source.clone())).unwrap();
+    let deps = root.path().join("deps");
+    fs::create_dir(&deps).unwrap();
+    fs::write(deps.join("library"), "original").unwrap();
+    let mut seeded = spec(&a, source.clone());
+    seeded.dependency_source = Some(state.clone());
+    assert!(matches!(
+        hw.create(&seeded),
+        Err(BackendError::InvalidRequest(_))
+    ));
+    seeded.dependency_source = Some(deps.clone());
+    hw.create(&seeded).unwrap();
+    fs::write(deps.join("library"), "changed").unwrap();
     let mut refused = command(&a, "touch forbidden");
     refused.cost_micro_usd = 101;
     assert!(matches!(hw.exec(&refused), Err(BackendError::Wag(_))));
@@ -124,6 +161,9 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
         "test ! -e forbidden; test $(uname -m) = aarch64; git init -q; git add maths.py; git status --short | grep test_add.py",
         0,
     );
+    check_sync(&hw, &a, false);
+    run(&hw, &a, VENDOR_CHECK, 0);
+    check_sync(&hw, &a, true);
     let failed = run(&hw, &a, "python3 -m pytest -q", 1);
     assert!(String::from_utf8_lossy(&failed.stdout).contains("1 failed"));
     // Deliberately import old timestamp-based bytecode with matching size
@@ -160,6 +200,8 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
         "rm maths.py; echo sibling > branch; ln -s branch link; chmod +x branch",
         0,
     );
+    check_sync(&hw, &b, true);
+    run(&hw, &b, VENDOR_CHECK, 0);
     let branch = hw.workspace_root(&b).unwrap();
     assert_eq!(fs::read(branch.join("link")).unwrap(), b"sibling\n");
     assert!(!branch.join("maths.py").exists());
@@ -172,10 +214,14 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
     hw.rollback(&b, &snap).unwrap();
     assert!(hw.diff(&b, &snap).unwrap().is_empty());
     run(&hw, &b, "test ! -e link; grep 'a-b' maths.py", 0);
+    check_sync(&hw, &b, false);
+    run(&hw, &b, VENDOR_CHECK, 0);
+    check_sync(&hw, &b, true);
     let mut limited = command(&b, "sleep 60");
     limited.timeout_ms = 250;
     assert!(hw.exec(&limited).unwrap().timed_out);
     run(&hw, &b, "grep 'a-b' maths.py", 0);
+    check_sync(&hw, &b, false);
     for (cmd, path, detail) in [
         (
             "python3 -c 'import os; os.mkfifo(\"pipe\")'",
@@ -197,6 +243,7 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
         "test ! -e pipe; test ! -e large; grep 'a-b' maths.py",
         0,
     );
+    check_sync(&hw, &b, false);
     hw.destroy(&b).unwrap();
     hw.release_snapshot(&snap).unwrap();
     let output = run(
@@ -256,6 +303,7 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
     hw.create(&spec(&orphan, source.clone())).unwrap();
     let orphan_tree = hw.workspace_root(&orphan).unwrap();
     let snapshot = hw.snapshot(&orphan).unwrap();
+    assert!(hw.rollback(&a, &snapshot).is_err());
     let trees = state.join("snapshots/snapshots");
     assert_eq!(trees.read_dir().unwrap().count(), 1);
     let staging = state.join("snapshots/staging/unfinished");
@@ -331,12 +379,25 @@ fn linux_development_forks_streams_and_resumes_after_restart() {
         "grep retained /tmp/checkpoint; git diff | grep 'return a+b'; python3 -m pytest -q",
         0,
     );
+    check_sync(&hw, &a, false);
+    run(&hw, &a, VENDOR_CHECK, 0);
+    check_sync(&hw, &a, true);
     assert!(!parked.join("suspended").exists() && !parked.join("ram").exists());
     assert!(
         fs::read_to_string(source.join("maths.py"))
             .unwrap()
             .contains("a-b")
     );
+    // An announced edit wakes the machine up, so that nothing saved contradicts it.
+    hw.suspend(&a).unwrap();
+    assert!(parked.join("suspended").is_file());
+    let tree = hw.edit_workspace(&a).unwrap();
+    assert!(!parked.join("suspended").exists() && !parked.join("ram").exists());
+    fs::write(tree.join("edited"), b"by the host").unwrap();
+    hw.suspend(&a).unwrap();
+    hw.resume(&a).unwrap();
+    run(&hw, &a, "grep 'by the host' edited", 0);
+    // Control: one that was not announced.
     hw.suspend(&a).unwrap();
     fs::write(hw.workspace_root(&a).unwrap().join("maths.py"), b"changed").unwrap();
     assert!(hw.resume(&a).is_err());

@@ -182,12 +182,10 @@ class FormalGates(unittest.TestCase):
 
     def test_real_spine_transactions_and_torn_or_changed_record(self):
         root = trace.ROOT
-        binary = root / "target/debug/ivm"
-        if not binary.exists():
-            subprocess.run(["cargo", "build", "-p", "ivm-server", "--bin", "ivm"],
-                           cwd=root, env=dict(os.environ, CARGO_TARGET_DIR=str(root / "target")),
-                           check=True)
-        with tempfile.TemporaryDirectory(dir=root / "target") as work:
+        binary = trace.TARGET / "debug/ivm"
+        subprocess.run(["cargo", "build", "--locked", "-p", "ivm-server", "--bin", "ivm"],
+                       cwd=root, env=dict(os.environ, CARGO_TARGET_DIR=str(trace.TARGET)), check=True)
+        with tempfile.TemporaryDirectory(prefix="ivm-fg-", dir="/tmp") as work:
             work = Path(work)
             ivm = work / "ivm"
             shutil.copy2(binary, ivm)
@@ -204,9 +202,9 @@ class FormalGates(unittest.TestCase):
                 while not socket.exists() and daemon.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(socket.exists())
-                # Trigger the real release_task path after the implicit VM reservation.
-                request = dict(id="aborted", vcpus=1, memory_bytes=64 << 20, grant_jti="root",
-                               source=str(work / "missing-workspace"))
+                # A missing source now fails before reservation. The backend checks
+                # vCPU count after reservation, exercising the real release_task path.
+                request = dict(id="aborted", vcpus=0, memory_bytes=64 << 20, grant_jti="root")
                 result = subprocess.run([ivm, "call", socket, "vm.create", json.dumps(request)],
                                         capture_output=True)
                 self.assertNotEqual(result.returncode, 0)

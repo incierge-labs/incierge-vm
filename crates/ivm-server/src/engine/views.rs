@@ -85,7 +85,7 @@ impl Engine {
         let Some(bindings) = self.spine.read_by(deadline, |tx| tx.list(stream::AGENT))? else {
             return Ok(unchanged(after));
         };
-        let caller = Self::bound_caller(peer, operator, bindings);
+        let caller = Self::bound_caller(peer, operator, bindings)?;
         self.changes_by(&caller, after, limit, deadline)
     }
 

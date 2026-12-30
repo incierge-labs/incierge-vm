@@ -27,8 +27,8 @@ use crate::capability::{Capability, CommandVerifier, News, Verifier};
 use crate::engine::{Config, Refusable};
 #[doc(hidden)]
 pub use transport::read_http;
-pub(crate) use transport::write_until;
 pub use transport::{HttpRequest, HttpServer, LoopbackUrl};
+pub(crate) use transport::{read_egress_response, write_until, write_within};
 
 /// What a message asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -209,6 +209,8 @@ pub struct HostConfig {
     /// Judges artifacts.
     pub verifier: Option<VerifierConfig>,
     pub court: Option<crate::engine::CourtPolicy>,
+    /// Worker services, indexed by the suffix of their `net.<service>` scope.
+    pub egress: BTreeMap<String, crate::egress_proxy::EndpointRule>,
     pub tool_servers: Vec<ToolServerConfig>,
     pub agents: Vec<RemoteAgentConfig>,
     /// Run jobs in the background, see `job.submit`. Only `serve-vmm` can.
@@ -253,7 +255,17 @@ impl HostConfig {
             .chain(self.agents.iter().filter_map(|a| a.token_file.as_ref()))
             .map(|p| read_secret(p))
             .collect::<Refusable<_>>()?;
+        let mut egress = crate::egress_proxy::EgressProxy::default();
+        for (service, rule) in &self.egress {
+            egress.attach(
+                ivm_devices::VmRole::Worker,
+                service,
+                rule.clone(),
+                read_secret(&rule.credential_file)?,
+            )?;
+        }
         Ok(Config {
+            egress,
             flight_retention_ms: self
                 .flight_retention_ms
                 .unwrap_or(crate::cas::DEFAULT_FLIGHT_RETENTION_MS),

@@ -258,6 +258,8 @@ impl Host {
                     historical_failure: b"bad".into(),
                     workspace_pins: Default::default(),
                     artifact_path: None,
+                    require_nonempty_workspace_diff: false,
+                    min_executed_tests: 0,
                 },
             }),
             verifier: Some(Arc::new(Judge)),
@@ -486,6 +488,8 @@ impl Agent {
 
 pub fn spec(id: &str) -> VmSpec {
     VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id: VmId::new(id).unwrap(),
         grant_jti: "root".into(),
         vcpus: 1,

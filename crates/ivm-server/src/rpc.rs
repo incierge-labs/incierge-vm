@@ -20,7 +20,8 @@ use ivm_proto::intent::{
 use ivm_proto::{
     ActionableRefusal, AgentId, BackendError, DiffEntry, Epoch, ExecReceipt, ExecRequest,
     ExecutionId, ExecutionIdentity, IntentFrame, IntentOp, IntentOutcome, PeerIdentity,
-    RefusalCode, SettlementReceipt, SnapshotId, TapEvent, TaskId, VmId, VmSpec, WagError,
+    RefusalCode, SettlementReceipt, Sha256Digest, SnapshotId, TapEvent, TaskId, VmId, VmSpec,
+    WagError,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,138 @@ pub struct ForkParams {
     #[serde(default)]
     pub child: Option<VmId>,
     pub grant_jti: String,
+}
+
+/// The grant scope that edits take unless the request names another.
+fn default_edit_tool() -> String {
+    "edit".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_context_lines() -> usize {
+    4
+}
+
+/// Replaces a text that the file contains exactly once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatchHunk {
+    pub old: String,
+    pub new: String,
+}
+
+/// Replaces whole lines, counted from 1. The last one is included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LineRangeEdit {
+    pub start_line: usize,
+    pub end_line: usize,
+    /// Gets the line endings of the lines that it replaces, also at its end. If it is empty,
+    /// the lines are removed.
+    pub replacement: String,
+}
+
+/// Takes either `hunks` or `line_range`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatchLinesParams {
+    pub vm: VmId,
+    pub grant_jti: String,
+    #[serde(default = "default_edit_tool")]
+    pub tool: String,
+    #[serde(default)]
+    pub cost_micro_usd: u64,
+    /// Of an existing file, relative to the workspace.
+    pub path: String,
+    /// Each applies to what those before it have led to.
+    #[serde(default)]
+    pub hunks: Vec<PatchHunk>,
+    #[serde(default)]
+    pub line_range: Option<LineRangeEdit>,
+    #[serde(default = "default_true")]
+    pub syntax_check: bool,
+    /// Leave the file as it was if it could not be parsed any more.
+    #[serde(default = "default_true")]
+    pub rollback_on_syntax_error: bool,
+    /// Lines to show before and after each change. At most 32.
+    #[serde(default = "default_context_lines")]
+    pub context_lines: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatchLinesReceipt {
+    pub vm: VmId,
+    pub path: String,
+    /// Whether the file is changed now.
+    pub applied: bool,
+    /// Whether it was put back because of a syntax error.
+    pub rolled_back: bool,
+    pub before_sha256: Sha256Digest,
+    /// Of the file as it is now.
+    pub after_sha256: Sha256Digest,
+    pub lines_before: usize,
+    pub lines_after: usize,
+    /// False if nothing here can check a file of this kind, or the program that could is
+    /// missing, see `syntax_diagnostics`.
+    pub syntax_checked: bool,
+    pub syntax_ok: Option<bool>,
+    pub syntax_diagnostics: String,
+    /// The lines around the changes, with their numbers, of the file as it is now.
+    pub numbered_excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteChunkParams {
+    pub vm: VmId,
+    pub grant_jti: String,
+    #[serde(default = "default_edit_tool")]
+    pub tool: String,
+    /// Charged once, with the last chunk. With those before it, this only checks that the
+    /// grant could pay for it.
+    #[serde(default)]
+    pub cost_micro_usd: u64,
+    /// Relative to the workspace. The file and the directories above it are created if missing.
+    pub path: String,
+    /// Counted from 0. Chunks have to arrive in order, and 0 always starts anew.
+    pub chunk_index: u32,
+    /// At most 256.
+    pub total_chunks: u32,
+    /// At most 4 MiB in all chunks together.
+    pub content: String,
+    #[serde(default = "default_true")]
+    pub syntax_check: bool,
+    /// Leave the file as it was, or missing, if it could not be parsed.
+    #[serde(default = "default_true")]
+    pub rollback_on_syntax_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WriteChunkReceipt {
+    pub vm: VmId,
+    pub path: String,
+    /// Whether this was the last chunk. Until then, the workspace is not touched.
+    pub finalized: bool,
+    pub applied: bool,
+    /// Whether the file was put back, or removed again, because of a syntax error.
+    pub rolled_back: bool,
+    pub next_chunk_index: Option<u32>,
+    /// In all chunks so far.
+    pub received_bytes: usize,
+    /// Of the file before the last chunk. `None` if there was none.
+    pub before_sha256: Option<Sha256Digest>,
+    /// Of the file as it is after the last chunk. `None` if there is none.
+    pub after_sha256: Option<Sha256Digest>,
+    pub lines_after: usize,
+    pub syntax_checked: bool,
+    pub syntax_ok: Option<bool>,
+    pub syntax_diagnostics: String,
+    /// Where the changes begin and end. After a syntax error, the lines around it instead, as
+    /// they were sent.
+    pub numbered_excerpt: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -450,6 +583,14 @@ pub const METHODS: &[Method] = &[
     method::<CreateParams, VmCreated>("vm.create", "Create a VM."),
     method::<ForkParams, VmCreated>("vm.fork", "Copy a VM. The copy cannot commit."),
     method::<ExecRequest, ExecReceipt>("vm.exec", "Run a command."),
+    method::<PatchLinesParams, PatchLinesReceipt>(
+        "vm.patch_lines",
+        "Edit a file of the workspace, and check its syntax at once.",
+    ),
+    method::<WriteChunkParams, WriteChunkReceipt>(
+        "vm.write_chunk",
+        "Write a file of the workspace in one or more parts, and check its syntax at once.",
+    ),
     method::<TapReadParams, Vec<TapEvent>>("vm.tap_read", "Read what the host has seen a VM do."),
     method::<DiffParams, Vec<DiffEntry>>("vm.diff", "Compare a VM with a snapshot."),
     method::<RollbackParams, Empty>("vm.rollback", "Put a VM back to a snapshot."),
@@ -501,6 +642,14 @@ pub const METHODS: &[Method] = &[
     operator::<SignalParams, Empty>("job.signal", "Say that an event has arrived."),
     operator::<NoParams, Value>("job.status", "The lifecycle manager from a distance."),
     method::<NoParams, Status>("status", "The control plane from a distance."),
+    operator::<NoParams, crate::spine::EpochReceipt>(
+        "spine.rollover_epoch",
+        "Seal the current epoch and fence outstanding writers.",
+    ),
+    operator::<NoParams, crate::spine::RestoreDrillReceipt>(
+        "spine.restore_drill",
+        "Back up and verify a full restore in isolation.",
+    ),
     operator::<BackupParams, Manifest>("admin.backup", "Copy the state, and verify the copy."),
     operator::<NoParams, ivm_proto::LedgerHead>(
         "admin.reload",

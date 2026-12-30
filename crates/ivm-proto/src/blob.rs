@@ -52,6 +52,10 @@ impl MediaType {
         Self(Self::OCTETS.into())
     }
 
+    pub fn json() -> Self {
+        Self("application/json".into())
+    }
+
     pub fn text() -> Self {
         Self(Self::TEXT.into())
     }

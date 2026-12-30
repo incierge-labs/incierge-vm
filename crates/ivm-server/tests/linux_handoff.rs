@@ -100,6 +100,8 @@ fn linux_checkpoint_handoff_survives_service_restart() {
     e.claim_task(&a).unwrap().unwrap();
     let vm = VmId::mint();
     let spec = VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id: vm.clone(),
         source: None,
         grant_jti: task.grant_jti.clone(),

@@ -281,6 +281,28 @@ impl Reader {
         head(&self.connection)
     }
 
+    /// Resolve a flight role and read its body under the same collection
+    /// guard, even for viewers running in another process.
+    pub fn flight_blob(&self, key: &str, role: &str) -> Result<Vec<u8>> {
+        use crate::engine::model::stream::FLIGHT;
+        let blobs = self.dir.with_file_name("cas").join("blobs");
+        let _guard = crate::cas::reader_guard(&blobs).map_err(|e| Unmeasurable::at(&blobs, e))?;
+        let row = self
+            .get(FLIGHT, key)?
+            .ok_or_else(|| Unmeasurable("missing flight".into()))?;
+        let flight: crate::cas::FlightRecord = super::decode(FLIGHT, key, &row.body)?;
+        let blob = flight
+            .blobs
+            .get(role)
+            .ok_or_else(|| Unmeasurable("missing flight role".into()))?;
+        let body = crate::cas::Cas::read_body(&blobs, blob.body.sha256)
+            .map_err(|e| Unmeasurable(e.to_string()))?;
+        if body.len() as u64 != blob.body.size_bytes {
+            return Err(Unmeasurable("flight size mismatch".into()));
+        }
+        Ok(body)
+    }
+
     /// The current row for `key`.
     pub fn get(&self, stream: &str, key: &str) -> Result<Option<IndexedRow>> {
         self.check_current()?;

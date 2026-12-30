@@ -201,6 +201,17 @@ fn clock_and_workspace_requests_are_exclusive_to_guest_pid_one() {
             tree: vec![0; SERIAL_CHUNK - 17],
         },
         Request::Export { id: 3 },
+        Request::SeedReadOnly {
+            id: 4,
+            tree: vec![0, 1, 2],
+        },
+        Request::ImportDelta {
+            id: 5,
+            base_sha256: Sha256Digest::of(b"base"),
+            target_sha256: Sha256Digest::of(b"target"),
+            delta: vec![3, 4],
+        },
+        Request::ExportDelta { id: 6 },
     ] {
         let start = input.len();
         write_serial_frame(&mut input, &request).unwrap();
@@ -212,7 +223,7 @@ fn clock_and_workspace_requests_are_exclusive_to_guest_pid_one() {
     serve_serial(&mut input.as_slice(), &mut output).unwrap();
     let mut wire = output.strip_prefix(SERIAL_READY).unwrap();
     read_serial_frame(&mut wire).unwrap().unwrap();
-    for id in 1..=3 {
+    for id in 1..=6 {
         let payload = read_serial_frame(&mut wire).unwrap().unwrap();
         assert!(
             matches!(Response::decode_serial(&payload), Ok(Response::Error{id:Some(received),code:ErrorCode::InvalidCommand,..}) if received==id)
@@ -228,6 +239,12 @@ fn clock_and_workspace_requests_are_exclusive_to_guest_pid_one() {
         Response::Imported {
             id: 2,
             sha256: Sha256Digest::of(b"tree"),
+        },
+        Response::Delta {
+            id: 5,
+            base_sha256: Sha256Digest::of(b"base"),
+            target_sha256: Sha256Digest::of(b"target"),
+            delta: vec![3, 4],
         },
         Response::Tree {
             id: 3,

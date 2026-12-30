@@ -342,6 +342,8 @@ impl Lab {
 
     pub fn create(&mut self, id: &str, grant: &str) -> Result<VmCreated> {
         Ok(self.client.create(&VmSpec {
+            dependency_source: None,
+            strip_git_future_history: false,
             id: VmId::new(id)?,
             grant_jti: grant.into(),
             vcpus: 1,
@@ -1038,6 +1040,8 @@ fn write_through_symlink(lab: &mut Lab, side: Side) -> Result<Outcome> {
     let grant = lab.unlimited_grant()?;
     let id = VmId::new(lab.unique("vm"))?;
     let created = lab.client.create(&VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id,
         grant_jti: grant,
         vcpus: 1,

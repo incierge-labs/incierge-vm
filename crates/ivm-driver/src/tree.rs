@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use ivm_proto::{DiffEntry, Sha256Digest};
@@ -84,7 +84,7 @@ impl Manifest {
             .into_iter()
             .map(|(path, node)| {
                 let digest = match node.kind {
-                    Kind::File => hash_reader(File::open(root.join(&path))?)?,
+                    Kind::File => hash_reader(open_regular(&root.join(&path))?)?,
                     Kind::Symlink => {
                         Sha256Digest::of(fs::read_link(root.join(&path))?.as_os_str().as_bytes())
                     }
@@ -147,6 +147,19 @@ impl Manifest {
     }
 }
 
+// Recheck the type on the open descriptor. A changed entry must never
+// redirect a copy or a manifest scan, or block it on a newly created FIFO.
+fn open_regular(path: &Path) -> io::Result<File> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("workspace entry changed type"));
+    }
+    Ok(file)
+}
+
 /// Digest of everything `reader` yields.
 pub fn hash_reader(mut reader: impl io::Read) -> io::Result<Sha256Digest> {
     let mut hasher = Sha256::new();
@@ -201,7 +214,7 @@ pub fn copy(src: &Path, dst: &Path) -> io::Result<()> {
             Kind::Symlink => symlink(fs::read_link(&from)?, &to)?,
             Kind::File => {
                 let mut out = File::create_new(&to)?;
-                io::copy(&mut File::open(&from)?, &mut out)?;
+                io::copy(&mut open_regular(&from)?, &mut out)?;
                 out.set_permissions(Permissions::from_mode(node.mode))?;
             }
             Kind::Fifo | Kind::Socket | Kind::CharacterDevice | Kind::BlockDevice => {
@@ -246,6 +259,20 @@ pub fn remove(root: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regular_reader_refuses_a_replaced_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("file");
+        fs::write(&path, b"original").unwrap();
+        assert_eq!(
+            hash_reader(open_regular(&path).unwrap()).unwrap(),
+            Sha256Digest::of(b"original")
+        );
+        fs::rename(&path, tmp.path().join("other")).unwrap();
+        symlink("other", &path).unwrap();
+        assert!(open_regular(&path).is_err());
+    }
 
     fn sample(root: &Path) {
         fs::create_dir_all(root.join("d/empty")).unwrap();

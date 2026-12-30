@@ -6,15 +6,24 @@
 //! and are never traversed. Like the snapshot manifest, the digest covers
 //! everything below the root, excluding ownership and timestamps.
 
+mod delta;
+
+pub(crate) use delta::delta_target;
+pub use delta::{Update, apply_delta, pack_delta, pack_update};
+
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Component, Path, PathBuf};
 
 use ivm_proto::Sha256Digest;
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, openat, readlinkat, renameat_with,
+    statat,
+};
 
 use crate::codec::{put_bytes, put_len};
 use crate::frame::MAX_SERIAL_FRAME_LEN;
@@ -38,21 +47,50 @@ fn check(depth: usize, len: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn require_directory(path: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(path)?.is_dir() {
-        return Err(invalid("expected workspace directory"));
+const READ: OFlags = OFlags::RDONLY
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW);
+const READ_DIR: OFlags = READ.union(OFlags::DIRECTORY);
+
+/// Check every directory component without resolving symbolic links. The
+/// caller must retain exclusive access when using the returned path later.
+pub fn checked_directory(path: &Path) -> io::Result<PathBuf> {
+    open_directory(path).map(|(path, _)| path)
+}
+
+fn open_directory(path: &Path) -> io::Result<(PathBuf, OwnedFd)> {
+    let path = std::path::absolute(path)?;
+    let mut resolved = PathBuf::from("/");
+    let mut fd = openat(CWD, "/", READ_DIR, Mode::empty())?;
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => continue,
+            Component::Normal(name) => {
+                // Spell the standard Darwin system aliases directly, without
+                // opening a link even when TMPDIR begins with /var or /tmp.
+                #[cfg(target_os = "macos")]
+                if resolved == Path::new("/") && matches!(name.as_bytes(), b"tmp" | b"var" | b"etc")
+                {
+                    fd = openat(&fd, "private", READ_DIR, Mode::empty())?;
+                    resolved.push("private");
+                }
+                fd = openat(&fd, name, READ_DIR, Mode::empty())?;
+                resolved.push(name);
+            }
+            _ => return Err(invalid("invalid workspace directory component")),
+        }
     }
-    Ok(())
+    Ok((resolved, fd))
 }
 
 /// The bytes end with the SHA-256 of all preceding bytes. The caller holds
 /// exclusive access to the source throughout the scan.
 pub fn pack(root: &Path) -> io::Result<Vec<u8>> {
-    let root = root.components().as_path();
-    require_directory(root)?;
+    let (_, fd) = open_directory(root)?;
     let mut bytes = Vec::new();
     let mut remaining = MAX_ENTRIES;
-    encode(root, 0, &mut remaining, &mut bytes)?;
+    encode(root, &fd, 0, &mut remaining, &mut bytes)?;
     bytes.extend(Sha256Digest::of(&bytes).0);
     Ok(bytes)
 }
@@ -69,7 +107,13 @@ fn export_size(path: &Path, depth: usize, encoded: usize, size: u64) -> io::Resu
     Ok(())
 }
 
-fn encode(dir: &Path, depth: usize, remaining: &mut usize, into: &mut Vec<u8>) -> io::Result<()> {
+fn encode(
+    dir: &Path,
+    fd: &OwnedFd,
+    depth: usize,
+    remaining: &mut usize,
+    into: &mut Vec<u8>,
+) -> io::Result<()> {
     if depth > MAX_DEPTH {
         return Err(invalid(format!(
             "workspace export {dir:?} exceeds depth {MAX_DEPTH}"
@@ -77,71 +121,85 @@ fn encode(dir: &Path, depth: usize, remaining: &mut usize, into: &mut Vec<u8>) -
     }
     export_size(dir, depth, into.len(), 0)?;
     let mut names = Vec::new();
-    let scan_error =
-        |e: io::Error| io::Error::new(e.kind(), format!("workspace export {dir:?}: {e}"));
-    for entry in fs::read_dir(dir).map_err(scan_error)? {
+    let scan_error = |e: rustix::io::Errno| {
+        let e = io::Error::from(e);
+        io::Error::new(e.kind(), format!("workspace export {dir:?}: {e}"))
+    };
+    for entry in Dir::read_from(fd).map_err(scan_error)? {
+        let entry = entry.map_err(scan_error)?;
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
         *remaining = remaining.checked_sub(1).ok_or_else(|| {
             invalid(format!(
                 "workspace export {dir:?} exceeds {MAX_ENTRIES} entries"
             ))
         })?;
-        names.push(entry.map_err(scan_error)?.file_name());
+        names.push(OsStr::from_bytes(name).to_owned());
     }
     names.sort_unstable();
     for name in names {
         let path = dir.join(&name);
-        let node = fs::symlink_metadata(&path)
-            .map_err(|e| io::Error::new(e.kind(), format!("workspace export {path:?}: {e}")))?;
+        let node = statat(fd, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(|e| {
+            io::Error::new(
+                io::Error::from(e).kind(),
+                format!("workspace export {path:?}: {e}"),
+            )
+        })?;
+        let size = node.st_size as u64;
         let read_error = |e: io::Error| {
             io::Error::new(
                 e.kind(),
-                format!("workspace export {path:?} ({} bytes): {e}", node.len()),
+                format!("workspace export {path:?} ({size} bytes): {e}"),
             )
         };
-        let mode = node.permissions().mode();
-        let tag = if node.is_dir() {
-            DIRECTORY
-        } else if node.is_file() {
-            FILE
-        } else if node.is_symlink() {
-            LINK
-        } else {
-            let kind = if node.file_type().is_fifo() {
-                "FIFO"
-            } else if node.file_type().is_socket() {
-                "socket"
-            } else {
-                "special file"
-            };
-            return Err(invalid(format!(
-                "workspace export {path:?} ({} bytes) contains an unsupported {kind}",
-                node.len()
-            )));
+        // Darwin mode_t is 16 bits. The wire always uses a 32-bit mode.
+        let mode = node.st_mode & 0o1777;
+        #[cfg(target_vendor = "apple")]
+        let mode = u32::from(mode);
+        let tag = match FileType::from_raw_mode(node.st_mode) {
+            FileType::Directory => DIRECTORY,
+            FileType::RegularFile => FILE,
+            FileType::Symlink => LINK,
+            other => {
+                let kind = match other {
+                    FileType::Fifo => "FIFO",
+                    FileType::Socket => "socket",
+                    _ => "special file",
+                };
+                return Err(invalid(format!(
+                    "workspace export {path:?} ({size} bytes) contains an unsupported {kind}"
+                )));
+            }
         };
         into.push(tag);
         put_bytes(into, name.as_bytes());
         if tag == DIRECTORY {
             into.extend((mode & 0o1777).to_be_bytes());
-            encode(&path, depth + 1, remaining, into)?;
+            let child =
+                openat(fd, &name, READ_DIR, Mode::empty()).map_err(|e| read_error(e.into()))?;
+            encode(&path, &child, depth + 1, remaining, into)?;
         } else if tag == FILE {
-            export_size(&path, depth, into.len() + 8, node.len())?;
-            let len = node.len() as usize;
+            export_size(&path, depth, into.len() + 8, size)?;
+            let len = size as usize;
             into.extend((mode & 0o777).to_be_bytes());
             put_len(into, len);
             let start = into.len();
             into.resize(start + len, 0);
-            let mut file = File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&path)
-                .map_err(read_error)?;
+            let mut file = File::from(
+                openat(fd, &name, READ, Mode::empty()).map_err(|e| read_error(e.into()))?,
+            );
+            if !file.metadata()?.is_file() {
+                return Err(read_error(invalid("workspace changed while opening")));
+            }
             file.read_exact(&mut into[start..]).map_err(read_error)?;
             if file.read(&mut [0]).map_err(read_error)? != 0 {
                 return Err(read_error(invalid("workspace changed while reading")));
             }
         } else {
-            let target = fs::read_link(&path).map_err(read_error)?;
-            let bytes = target.as_os_str().as_bytes();
+            let target = readlinkat(fd, &name, Vec::new()).map_err(|e| read_error(e.into()))?;
+            let bytes = target.as_bytes();
             export_size(&path, depth, into.len() + 4, bytes.len() as u64)?;
             put_bytes(into, bytes);
         }
@@ -153,6 +211,62 @@ fn encode(dir: &Path, depth: usize, remaining: &mut usize, into: &mut Vec<u8>) -
 /// Replace the tree in one filesystem operation. Invalid content, name
 /// collisions on APFS and failed writes leave the old root untouched.
 pub fn unpack(root: &Path, tree: &[u8]) -> io::Result<()> {
+    stage(root, tree)?.publish()
+}
+
+pub(crate) struct StagedTree<'a> {
+    dir: tempfile::TempDir,
+    parent: OwnedFd,
+    name: &'a OsStr,
+    flags: RenameFlags,
+    cleanup: bool,
+}
+
+impl Drop for StagedTree<'_> {
+    fn drop(&mut self) {
+        // A partial decode or the previous checkout can contain read-only directories.
+        if self.cleanup {
+            let _ = make_removable(self.path());
+        } else {
+            self.dir.disable_cleanup(true);
+        }
+    }
+}
+
+impl StagedTree<'_> {
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub(crate) fn publish(self) -> io::Result<()> {
+        self.publish_then(|| Ok(()))
+    }
+
+    // PID 1 has exclusive access. Retain the original directory until the
+    // second rename commits, so rollback requires no decoding or file writes.
+    pub(crate) fn publish_then(mut self, next: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let staged = self
+            .path()
+            .file_name()
+            .ok_or_else(|| invalid("missing stage name"))?;
+        let fd = &self.parent;
+        renameat_with(fd, staged, fd, self.name, self.flags)?;
+        if let Err(error) = next() {
+            if let Err(undo) = renameat_with(fd, self.name, fd, staged, self.flags) {
+                // Preserve the original tree if the filesystem cannot restore it.
+                self.cleanup = false;
+                return Err(io::Error::other(format!(
+                    "import failed ({error}), rollback failed ({undo})"
+                )));
+            }
+            return Err(error);
+        }
+        self.cleanup = self.flags == RenameFlags::EXCHANGE;
+        Ok(())
+    }
+}
+
+pub(crate) fn stage<'a>(root: &'a Path, tree: &[u8]) -> io::Result<StagedTree<'a>> {
     check(0, tree.len())?;
     let (mut bytes, digest) = tree
         .split_last_chunk::<32>()
@@ -161,33 +275,36 @@ pub fn unpack(root: &Path, tree: &[u8]) -> io::Result<()> {
         return Err(invalid("workspace digest mismatch"));
     }
     let root = root.components().as_path();
+    let name = root
+        .file_name()
+        .ok_or_else(|| invalid("missing workspace name"))?;
     let parent = root.parent().ok_or_else(|| invalid("missing parent"))?;
-    let flags = match require_directory(root) {
-        Ok(()) => RenameFlags::EXCHANGE,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => RenameFlags::NOREPLACE,
-        Err(e) => return Err(e),
+    let (parent, fd) = open_directory(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })?;
+    let flags = match openat(&fd, name, READ_DIR, Mode::empty()) {
+        Ok(_) => RenameFlags::EXCHANGE,
+        Err(rustix::io::Errno::NOENT) => RenameFlags::NOREPLACE,
+        Err(e) => return Err(e.into()),
     };
     let stage = tempfile::Builder::new()
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
-    let result = (|| {
-        let mut remaining = MAX_ENTRIES;
-        decode(stage.path(), 0, &mut remaining, &mut bytes)?;
-        if !bytes.is_empty() || pack(stage.path())? != tree {
-            return Err(invalid("workspace verification failed"));
-        }
-        renameat_with(CWD, stage.path(), CWD, root, flags)?;
-        Ok(())
-    })();
-    if result.is_err() || flags == RenameFlags::EXCHANGE {
-        // On failure this is the partial decode. After exchange it is the
-        // previous checkout. Cleanup cannot change the outcome of the swap.
-        let _ = make_removable(stage.path());
-        let _ = stage.close();
-    } else {
-        let _ = stage.keep();
+    let stage = StagedTree {
+        dir: stage,
+        parent: fd,
+        name,
+        flags,
+        cleanup: true,
+    };
+    let mut remaining = MAX_ENTRIES;
+    decode(stage.path(), 0, &mut remaining, &mut bytes)?;
+    if !bytes.is_empty() || pack(stage.path())? != tree {
+        return Err(invalid("workspace verification failed"));
     }
-    result
+    Ok(stage)
 }
 
 fn make_removable(dir: &Path) -> io::Result<()> {

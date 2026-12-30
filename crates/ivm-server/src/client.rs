@@ -123,6 +123,26 @@ impl Client {
         serde_json::from_value(self.call(method, params)?).map_err(malformed)
     }
 
+    pub fn rollover_epoch(
+        &mut self,
+        operator_token: &str,
+    ) -> Result<crate::spine::EpochReceipt, ClientError> {
+        self.typed(
+            "spine.rollover_epoch",
+            json!({ "operator_token": operator_token }),
+        )
+    }
+
+    pub fn restore_drill(
+        &mut self,
+        operator_token: &str,
+    ) -> Result<crate::spine::RestoreDrillReceipt, ClientError> {
+        self.typed(
+            "spine.restore_drill",
+            json!({ "operator_token": operator_token }),
+        )
+    }
+
     pub fn create(&mut self, spec: &VmSpec) -> Result<VmCreated, ClientError> {
         self.typed("vm.create", spec)
     }
@@ -133,6 +153,22 @@ impl Client {
 
     pub fn exec(&mut self, req: &ExecRequest) -> Result<ExecReceipt, ClientError> {
         self.typed("vm.exec", req)
+    }
+
+    /// Edit a file of a VM, and hear at once whether it can still be parsed.
+    pub fn patch_lines(
+        &mut self,
+        params: &rpc::PatchLinesParams,
+    ) -> Result<rpc::PatchLinesReceipt, ClientError> {
+        self.typed("vm.patch_lines", params)
+    }
+
+    /// Hand over a part of a file. The last part writes it.
+    pub fn write_chunk(
+        &mut self,
+        params: &rpc::WriteChunkParams,
+    ) -> Result<rpc::WriteChunkReceipt, ClientError> {
+        self.typed("vm.write_chunk", params)
     }
 
     /// See [`verify_tap_events`](ivm_proto::verify_tap_events) to check the result.

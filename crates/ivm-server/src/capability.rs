@@ -291,8 +291,15 @@ impl CommandVerifier {
         }
         io::Seek::rewind(&mut output)?;
         let mut text = Vec::new();
-        io::Read::read_to_end(&mut io::Read::take(&mut output, 4096), &mut text)?;
-        let text = String::from_utf8_lossy(&text).trim().to_owned();
+        // A prefix can omit a later test count. Never offer partial stdout
+        // to the Court as evidence of how many tests actually ran.
+        const MAX_STDOUT: u64 = 256 * 1024;
+        io::Read::read_to_end(&mut io::Read::take(&mut output, MAX_STDOUT + 1), &mut text)?;
+        let text = if text.len() as u64 > MAX_STDOUT {
+            "verifier stdout exceeded 256 KiB".into()
+        } else {
+            String::from_utf8_lossy(&text)
+        };
         let verdict = match status.code() {
             Some(0) => Verdict::Pass,
             Some(1) => Verdict::Fail,

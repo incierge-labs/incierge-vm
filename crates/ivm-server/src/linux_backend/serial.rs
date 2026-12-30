@@ -54,7 +54,11 @@ impl Serial<'_, '_> {
 
     fn response(&mut self) -> Result<Response> {
         let header = self.receive(|bytes| bytes.len() == 4)?;
-        let length = u32::from_be_bytes(header.try_into().unwrap()) as usize;
+        let length = u32::from_be_bytes(
+            header
+                .try_into()
+                .map_err(|_| fault("invalid Linux response header"))?,
+        ) as usize;
         if !(1..=MAX_SERIAL_FRAME_LEN).contains(&length) {
             return Err(fault("invalid Linux response length"));
         }

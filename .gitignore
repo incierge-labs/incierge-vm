@@ -15,3 +15,5 @@ config/literals.json
 /fuzz/artifacts/
 __pycache__/
 *.pyc
+
+/.metadata_never_index

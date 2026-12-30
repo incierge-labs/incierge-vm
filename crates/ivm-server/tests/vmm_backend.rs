@@ -134,6 +134,8 @@ fn daemon() -> Daemon {
                     historical_failure: b"bad".into(),
                     workspace_pins: Default::default(),
                     artifact_path: None,
+                    require_nonempty_workspace_diff: false,
+                    min_executed_tests: 0,
                 },
             }),
             verifier: Some(Arc::new(CommandVerifier {
@@ -162,6 +164,8 @@ fn vm(id: &str) -> VmId {
 
 fn spec(id: &str, source: Option<PathBuf>) -> VmSpec {
     VmSpec {
+        dependency_source: None,
+        strip_git_future_history: false,
         id: vm(id),
         grant_jti: "root".into(),
         vcpus: 1,
@@ -1194,6 +1198,38 @@ fn checkpoints_of_a_guest_have_no_secrets_and_go_with_it() {
 
     backend.destroy(&vm("worker")).unwrap();
     assert_eq!(saved(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn non_linux_backends_reject_dependency_source_before_provisioning() {
+    let _lock = exclusive();
+    let files = files();
+    let dir =
+        ivm_server::DirBackend::new(files.dir.path().join("dir"), files.ledger.clone()).unwrap();
+    let vmm = files.backend("vmm", &Upstream::default()).unwrap();
+    let deps = files.dir.path().join("deps");
+    fs::create_dir(&deps).unwrap();
+    let with_deps = |id| VmSpec {
+        dependency_source: Some(deps.clone()),
+        ..spec(id, None)
+    };
+    for result in [
+        dir.create(&with_deps("worker")),
+        vmm.create(&with_deps("worker")),
+        vmm.create_management(with_deps("manager"), BTreeMap::new()),
+    ] {
+        assert!(matches!(
+            result,
+            Err(BackendError::InvalidRequest(message))
+                if message == "dependency_source requires LinuxVmmBackend"
+        ));
+    }
+
+    // Rejection leaves each ID available for a supported request.
+    dir.create(&spec("worker", None)).unwrap();
+    vmm.create(&spec("worker", None)).unwrap();
+    vmm.create_management(spec("manager", None), BTreeMap::new())
+        .unwrap();
 }
 
 #[test]

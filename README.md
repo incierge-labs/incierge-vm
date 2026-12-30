@@ -1,34 +1,81 @@
 # incierge-vm
 
-Agent-native virtual machine substrate, custom VMM, governance virtual devices, and freestanding guest OS designed for deterministic hardware isolation, sub-millisecond state branching (`fork` / `rollback`), asymmetric state recovery, secretless capability egress, and tamper-evident execution taps.
+## 1. What is `incierge-vm`?
+
+**Hardware-isolated microVMs on Apple Silicon that fork in microseconds, roll back broken agent edits instantly, and keep verified records of *why* the agent failed.**
+
+---
+
+## 2. See it in action
+
+**What survives when an AI agent rolls back?** Run a real hardware VM session on Apple Silicon with two scripted workers and an independent Court.
+
+```sh
+python3 -B scripts/demo_rollback_survives.py
+```
+
+Open the printed `rollback_demo.html` offline. Compare the rejected edit with the committed fix, follow the handoff and inspect the charges that survived the rewind. The [standalone ivm Viewer](extensions/ivm-viewer/README.md) reads the same ledger from a browser, the command line or an MCP client. No model account or Linux image is needed.
+
+---
+
+## 3. What happens when an agent fails? (Asymmetric Rollback)
+
+Ordinary VM snapshots and `git reset --hard` suffer from amnesia: rolling back erases failure context (so the agent repeats the same mistake) or hides spent budget. `incierge-vm` enforces **asymmetric rollback**:
+
+| State | On `vm.rollback` (`~31.7 µs` M5 Max / `~49.5 µs` M1) | Why it matters |
+| :--- | :--- | :--- |
+| **Broken code, files & dirty guest RAM** | **Rewound** to clean checkpoint | Zero leftover corruption in workspace or memory |
+| **Spent micro-USD budget & revoked grants** | **Retained** in host `WagLedger` | An agent cannot "un-spend" budget by rolling back |
+| **Failure diff, logs & Court verdict** | **Retained** in `CAS` + signed `Spine` | Sealed as an `ExperienceAtom` so the next branch does not repeat the bug |
+
+---
+
+## 4. Quick Start (60 seconds on Apple Silicon, zero API keys)
+
+Requires **Apple Silicon macOS 14.0+**, Xcode Command Line Tools (`codesign`), and Rust (`1.89+`). No Docker, no root, no cloud account.
+
+```sh
+git clone https://github.com/incierge-labs/incierge-vm.git && cd incierge-vm
+cargo build --release -p ivm-server && codesign -fs - --entitlements entitlements.plist target/release/ivm
+./target/release/ivm env-check
+```
+
+For the [rollback demo](#2-see-it-in-action), use Python 3.10+ and install the freestanding guest target with `rustup target add aarch64-unknown-none` when building from source. The script locates installed binaries or builds them under a temporary directory. Pass `--out-dir DIR` to keep the ledger and HTML in a directory of your choice.
+
+Want to boot a full ARM64 **Linux `6.1.155` developer guest** (`git`, `python3`, `pytest`, `rustc`, `cargo`, APFS CoW rootfs) or inspect every RPC method?
+
+```sh
+./target/release/ivm --schema | head -n 30
+bash scripts/fetch_linux.sh && python3 -B scripts/fetch_dev_rootfs.py --profile minimal
+```
+
+---
+
+## 5. Research & Reproducible Evidence
+
+- **Research & Technical Notes**: [`https://incierge.jp/incierge-vm/`](https://incierge.jp/incierge-vm/) — Experimental measurements, clean-room cross-silicon reproducibility (`Apple M1` -> `Apple M5 Max`), and controlled multi-runner trials.
+- **1-Command Cryptographic Source Identity**: Verify that your checkout matches the exact audited product source digest (`source_sha256`) pinned in [`state/fuzz_report.json`](state/fuzz_report.json) and [`state/cvp/`](state/cvp/):
+  ```sh
+  python3 -B scripts/evidence.py
+  ```
+- **Full Hardware Verification Gate** (optional, ~18–25 min on M1; zero external API cost):
+  - Prerequisites: Python `3.10+` as `python3`, foreground shell QoS (never `taskpolicy -b`), `rustup target add aarch64-unknown-none aarch64-unknown-linux-musl`, and nightly Rust with `cargo-fuzz`, `llvm-tools-preview`, and `miri` (plus `kani-verifier`, `cargo-mutants`, and `IVM_TLA2TOOLS_JAR` on `Apple M5 Max` / `--freeze`).
+  ```sh
+  bash scripts/fetch_linux.sh
+  bash scripts/verify_gate.sh
+  ```
+
+---
+
+## 6. Architecture & Specifications
 
 Canonical specifications:
 - [`docs/DEFINITION_OF_DONE.md`](docs/DEFINITION_OF_DONE.md) — Full 28 mandatory criteria (`S01..S06`, `M01..M05`, `V01..V06`, `D01..D05`, `G01..G06`), 100x asymmetric rollback, 10,000-cycle endurance, 100+ fault scenarios, and A/B/C/D comparative experiments
 - [`docs/FOUNDATION_MODELS.md`](docs/FOUNDATION_MODELS.md) — 10 Common Foundation Models, Management-VM `incierge` containment, 3-tier airgap topology, and ARM64 hardware abstraction
-- [`docs/SYSTEMS_ENGINEERING.md`](docs/SYSTEMS_ENGINEERING.md) — `incierge` Rust asset reuse, V-Model RTM, STPA UCA containment, 12-operation protocol-neutral Intent ABI (MCP/A2A adapters), Hardware-Backed Oracles, and CVP defensive verification
+- [`docs/SYSTEMS_ENGINEERING.md`](docs/SYSTEMS_ENGINEERING.md) — V-Model RTM, STPA UCA containment, protocol-neutral Intent ABI (MCP/A2A adapters), Hardware-Backed Oracles, CVP defensive verification, and the 5-Contract Core Evolvability model
+- [`docs/LINUX_DEVELOPER_GUEST.md`](docs/LINUX_DEVELOPER_GUEST.md) — `System C` ARM64 Linux `6.1.155` developer guest, orthogonal 4-mode reuse (`clean-room`, `resume`, `fork`, `experience-reuse`), and cross-agent session handoff
 
-## Requirements & First-Run Guide (Apple Silicon Only)
-
-- **Supported Hardware & OS**: **Apple Silicon (ARM64) macOS 14.0+ only** (`sysctl -n kern.hv_support` must return `1`). Intel (`x86_64`) Macs, Linux hosts, and Windows hosts are **not supported** by this `Hypervisor.framework` / `Virtualization.framework` substrate.
-- **Required Toolchain**:
-  - Xcode Command Line Tools (`xcode-select --install`, provides `codesign` and the Swift bridge compiler)
-  - Python 3.10 or newer as `python3` for the verification and evidence scripts
-  - Rust `1.89+` with ARM64 guest targets `rustup target add aarch64-unknown-none aarch64-unknown-linux-musl`
-  - Nightly Rust toolchain with `cargo-fuzz`, `llvm-tools-preview`, and `miri` (for `scripts/fuzz.sh`)
-  - Tier-1 formal tools when running `--freeze` or on `Apple M5 Max`: `kani-verifier` (`cargo kani`), `cargo-mutants`, and Java + `tla2tools.jar` (`IVM_TLA2TOOLS_JAR`, default `~/.local/share/tla2tools.jar`)
-- **Foreground QoS** is required for timing checks. Run the gate from a foreground shell. Do not wrap it in `taskpolicy -b` (Darwin-BG), which can delay timer wakeups beyond the test deadlines.
-- **External API / Cloud Cost**: **Zero external API charges** for `verify_gate.sh`, `bench.sh`, `compare.sh`, and `fuzz.sh` (all comparative trials run the deterministic local `ivm_guest_core::agent` binary against local loopback MCP/A2A test servers; no external LLM API keys are needed unless re-running `scripts/cvp_audit.py`).
-- **Typical First-Run Duration (Apple M1)**:
-  - `bash scripts/fetch_linux.sh`: ~15–30 seconds (downloads and verifies the pinned ARM64 `vmlinux-6.1.155` image used by Linux guest tests)
-  - `bash scripts/verify_gate.sh`: ~18–25 minutes (builds freestanding guest kernels, signs Hypervisor test binaries with `entitlements.plist`, executes 1,700+ hardware/unit/endurance/fault tests, and verifies fuzz/Miri/audit evidence)
-
-```sh
-rustup target add aarch64-unknown-none aarch64-unknown-linux-musl
-bash scripts/fetch_linux.sh
-bash scripts/verify_gate.sh
-```
-
-## Flight recorder and recovery
+### Flight Recorder, CAS & Recovery
 
 Keep the control socket path under 96 UTF-8 bytes. The socket can live in a short private directory even when the state directory is deep.
 

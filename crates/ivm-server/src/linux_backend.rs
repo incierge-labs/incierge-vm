@@ -4,6 +4,7 @@
 //! A suspended worker is published by sealing its checkpoint and tree together.
 mod recovery;
 mod serial;
+mod sync;
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -19,7 +20,7 @@ use ivm_guest_init::{ExecCommand, Exit, Request, Response, env, workspace};
 use ivm_proto::{
     BackendError, BranchIdentity, DiffEntry, Epoch, ExecReceipt, ExecRequest, ExecutionIdentity,
     ForkRequest, Reversibility, SandboxBackend, Sealed, Sealer, Sha256Digest, SnapshotId, TapEvent,
-    TapEventKind, VmId, VmSpec, WagLedger, link_tap_event, random_hex, verify_tap_events,
+    TapEventKind, VmId, VmSpec, WagLedger, link_tap_event, try_random_hex, verify_tap_events,
 };
 use ivm_vmm::{
     CancelHandle, CheckpointFile, ChildVm, LinuxGuest, LinuxImage, Vcpu, Vm, VmCheckpoint,
@@ -130,7 +131,7 @@ impl LinuxVmmBackend {
         let (reply, result) = mpsc::channel();
         self.jobs
             .as_ref()
-            .unwrap()
+            .ok_or_else(|| fault("Linux worker queue closed"))?
             .send(Box::new(move |hw| drop(reply.send(job(hw)))))
             .map_err(fault)?;
         result.recv().map_err(fault)?
@@ -156,13 +157,28 @@ struct Hardware<'vm> {
     signer: Attestor,
     image: Sha256Digest,
     store: SnapshotStore,
-    snapshots: HashMap<SnapshotId, (VmCheckpoint, SnapshotId)>,
+    snapshots: HashMap<SnapshotId, Snapshot>,
     workers: HashMap<VmId, Worker>,
     max_total_ram_bytes: Option<u64>,
     logs: HashMap<VmId, Vec<TapEvent>>,
 }
 
+struct Snapshot {
+    ram: VmCheckpoint,
+    tree: SnapshotId,
+    dependency: Option<Sha256Digest>,
+}
+
+enum Origin<'a> {
+    New(&'a VmSpec),
+    Fork(&'a VmId),
+}
+
 struct Worker {
+    // The private source clone is never read by the per-command sync path.
+    dependency_tree: Option<(PathBuf, Sha256Digest)>,
+    vendor_seeded: bool,
+    synced_workspace: Option<Sha256Digest>,
     dir: PathBuf,
     identity: BranchIdentity,
     epoch: Epoch,
@@ -174,6 +190,10 @@ struct Worker {
 }
 
 impl Worker {
+    fn dependency(&self) -> Option<Sha256Digest> {
+        self.dependency_tree.as_ref().map(|(_, digest)| *digest)
+    }
+
     fn workspace(&self) -> PathBuf {
         self.dir.join("workspace")
     }
@@ -204,6 +224,8 @@ impl Worker {
 
 #[derive(Serialize, Deserialize)]
 struct Parked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependency: Option<Sha256Digest>,
     image: Sha256Digest,
     checkpoint: Sha256Digest,
     workspace: Sha256Digest,
@@ -213,7 +235,9 @@ struct Parked {
 }
 
 fn publish(path: &Path, data: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap();
+    let parent = path
+        .parent()
+        .ok_or_else(|| fault("missing state directory"))?;
     let mut stage = tempfile::NamedTempFile::new_in(parent)?;
     stage.write_all(data)?;
     stage.as_file().sync_all()?;
@@ -297,6 +321,11 @@ impl<'vm> Hardware<'vm> {
         {
             return Err(fault("suspended checkpoint or workspace changed"));
         }
+        if let Some(expected) = record.dependency
+            && Sha256Digest::of(&workspace::pack(&dir.join("dependency"))?) != expected
+        {
+            return Err(fault("suspended dependency changed"));
+        }
         Ok((record, file))
     }
 
@@ -348,6 +377,7 @@ impl<'vm> Hardware<'vm> {
             .and_then(|cp| cp.save(&ram))
             .map_err(fault)?;
         let workspace = Manifest::scan(&worker.workspace())?.digest();
+        let dependency = worker.dependency();
         let identity = worker.identity.clone();
         let epoch = worker.epoch;
         self.note(
@@ -358,12 +388,17 @@ impl<'vm> Hardware<'vm> {
         self.seal(
             &dir,
             Parked {
+                dependency,
                 image: self.image,
                 identity,
                 epoch,
                 workspace,
                 checkpoint,
-                log: self.logs[id].clone(),
+                log: self
+                    .logs
+                    .get(id)
+                    .ok_or_else(|| fault("missing tap log"))?
+                    .clone(),
             },
         )?;
         self.worker(id)?.machine = None;
@@ -404,7 +439,11 @@ impl<'vm> Hardware<'vm> {
         let dir = worker.dir.clone();
         self.check_capacity(1)?;
         let (saved, file) = self.read_parked(&dir)?;
-        if saved.identity != self.workers[id].identity || saved.epoch != self.workers[id].epoch {
+        let worker = self.worker(id)?;
+        if saved.identity != worker.identity
+            || saved.epoch != worker.epoch
+            || saved.dependency != worker.dependency()
+        {
             return Err(fault("parked execution changed"));
         }
         let mut machine = file.load().map_err(fault)?.thaw();
@@ -424,6 +463,8 @@ impl<'vm> Hardware<'vm> {
         let worker = self.worker(id)?;
         worker.machine = Some(machine);
         worker.resumed = true;
+        worker.synced_workspace = None;
+        worker.vendor_seeded = saved.dependency.is_some();
         self.note(id, TapEventKind::Lifecycle, json!({"event":"resume"}));
         Ok(())
     }
@@ -432,21 +473,81 @@ impl<'vm> Hardware<'vm> {
         &mut self,
         identity: BranchIdentity,
         epoch: Epoch,
-        source: Option<&Path>,
+        origin: Origin<'_>,
         mut machine: ChildVm,
     ) -> Result<()> {
         let id = identity.vm().clone();
         machine.succeed(identity.clone(), epoch).map_err(fault)?;
         let stage = tempfile::tempdir_in(self.root.join("workers"))?;
         let path = stage.path().join("workspace");
-        match source {
-            Some(src) => clone_tree(src, &path)?,
-            None => fs::create_dir(&path)?,
-        }
+        let dependency = stage.path().join("dependency");
+        let (dependency_tree, synced_workspace) = match origin {
+            Origin::New(spec) => {
+                let check = |p: &Path| state::check_source(&self.root, p);
+                let source = spec.source.as_deref().map(check).transpose()?;
+                let deps = spec.dependency_source.as_deref().map(check).transpose()?;
+                if let (Some(source), Some(deps)) = (&source, &deps)
+                    && (source.starts_with(deps) || deps.starts_with(source))
+                {
+                    return Err(BackendError::InvalidRequest(
+                        "dependency and workspace sources overlap".into(),
+                    ));
+                }
+                match source {
+                    Some(src) => clone_tree(&src, &path)?,
+                    None => fs::create_dir(&path)?,
+                }
+                if spec.strip_git_future_history {
+                    state::strip_git_future_history(&path)?;
+                }
+                let seeded = if let Some(src) = deps {
+                    clone_tree(&src, &dependency)?;
+                    let tree = workspace::pack(&dependency)?;
+                    let sha256 = Sha256Digest::of(&tree);
+                    let reply = machine
+                        .enter(&mut self.cpu, |cpu| {
+                            Serial {
+                                cpu,
+                                until: Instant::now() + BOOT,
+                                gate: &self.gate,
+                            }
+                            .request(Request::SeedReadOnly { id: 5, tree })
+                        })
+                        .map_err(fault)??;
+                    if reply != (Response::Imported { id: 5, sha256 }) {
+                        return Err(fault("dependency import digest mismatch"));
+                    }
+                    Some((dependency, sha256))
+                } else {
+                    None
+                };
+                (seeded, None)
+            }
+            Origin::Fork(parent) => {
+                let parent = self.worker(parent)?;
+                clone_tree(&parent.workspace(), &path)?;
+                if parent.synced_workspace.is_some() {
+                    clone_tree(
+                        &parent.dir.join("synced_base"),
+                        &stage.path().join("synced_base"),
+                    )?;
+                }
+                let seeded = if let Some((src, digest)) = &parent.dependency_tree {
+                    clone_tree(src, &dependency)?;
+                    Some((dependency, *digest))
+                } else {
+                    None
+                };
+                (seeded, parent.synced_workspace)
+            }
+        };
         self.gate.check_open()?;
         self.workers.insert(
             id.clone(),
             Worker {
+                vendor_seeded: dependency_tree.is_some(),
+                dependency_tree,
+                synced_workspace,
                 identity,
                 epoch,
                 dir: stage.keep(),
@@ -489,8 +590,14 @@ impl<'vm> Hardware<'vm> {
         }
         let before = worker.active()?.checkpoint().map_err(fault)?;
         let path = worker.workspace();
-        let input = workspace::pack(&path)?;
-        let expected = Sha256Digest::of(&input);
+        let packing = Instant::now();
+        let sync::Input {
+            request,
+            expected,
+            bytes: input_bytes,
+        } = worker.prepare()?;
+        let incremental = matches!(request, Request::ImportDelta { .. });
+        let pack_time = packing.elapsed();
         state::check_start(req, deadline, check)?;
         worker.retire_checkpoint()?;
         self.gate.check_open()?;
@@ -509,19 +616,24 @@ impl<'vm> Hardware<'vm> {
         let until = started
             .checked_add(state::time_left(req, deadline))
             .ok_or_else(|| fault("invalid timeout"))?;
-        let worker = self.workers.get_mut(id).unwrap();
+        let worker = self
+            .workers
+            .get_mut(id)
+            .ok_or_else(|| BackendError::VmNotFound(id.clone()))?;
         worker.interrupted = true;
         let result = worker
             .machine
             .as_mut()
-            .unwrap()
+            .ok_or_else(|| fault("Linux worker suspended"))?
             .enter(&mut self.cpu, |cpu| -> Result<_> {
                 let mut serial = Serial {
                     cpu,
                     until,
                     gate: &self.gate,
                 };
-                let imported = serial.request(Request::Import { id: 2, tree: input })?;
+                let import = Instant::now();
+                let imported = serial.request(request)?;
+                let import_time = import.elapsed();
                 if imported
                     != (Response::Imported {
                         id: 2,
@@ -539,6 +651,10 @@ impl<'vm> Hardware<'vm> {
                 // A size-preserving edit within a second can otherwise load
                 // stale Python bytecode from the previous exported tree.
                 let (mut env, _) = env::withhold(req.env.clone());
+                if worker.vendor_seeded {
+                    env.entry("IVM_VENDOR_DIR".into())
+                        .or_insert_with(|| "/vendor".into());
+                }
                 env.entry("PYTHONDONTWRITEBYTECODE".into())
                     .or_insert_with(|| "1".into());
                 env.entry("PYTHONPYCACHEPREFIX".into())
@@ -554,21 +670,48 @@ impl<'vm> Hardware<'vm> {
                 else {
                     return Err(fault("invalid execution receipt"));
                 };
-                let Response::Tree { id: 4, tree } = serial.request(Request::Export { id: 4 })?
-                else {
-                    return Err(fault("missing workspace"));
-                };
-                self.gate.check_open()?;
-                workspace::unpack(&path, &tree)?;
-                Ok(receipt)
+                let export = Instant::now();
+                let reply = serial.request(if incremental {
+                    Request::ExportDelta { id: 4 }
+                } else {
+                    Request::Export { id: 4 }
+                })?;
+                Ok((receipt, reply, export, import_time))
             })
             .map_err(fault)
-            .and_then(|reply| reply);
-        let result = match result {
-            Ok(receipt) => receipt,
+            .and_then(|reply| reply)
+            .and_then(|(receipt, reply, export, import_time)| {
+                self.gate.check_open()?;
+                let export_time = export.elapsed();
+                let publication = Instant::now();
+                let used_delta = matches!(reply, Response::Delta { .. });
+                let (post, output_bytes) = sync::publish(&path, expected, incremental, reply)?;
+                let apply_time = publication.elapsed();
+                let cache = Instant::now();
+                worker.refresh(post);
+                let refresh_time = cache.elapsed();
+                let sync_time = pack_time + import_time + export.elapsed();
+                Ok((
+                    receipt,
+                    used_delta,
+                    output_bytes,
+                    sync_time,
+                    [
+                        pack_time,
+                        import_time,
+                        export_time,
+                        apply_time,
+                        refresh_time,
+                    ]
+                    .map(|t| t.as_micros() as u64),
+                ))
+            });
+        let (result, used_delta, output_bytes, sync_time, phases) = match result {
+            Ok(success) => success,
             Err(error) => {
                 // Never resume a partial frame. Fence the old execution in
                 // Spine before restoring CPU and RAM. Spending stays charged.
+                worker.synced_workspace = None;
                 if let Some(w) = watcher {
                     w.before_rewind()?;
                 }
@@ -622,10 +765,15 @@ impl<'vm> Hardware<'vm> {
             _ => None,
         };
         let timed_out = result.exit == Exit::TimedOut;
+        if timed_out {
+            worker.synced_workspace = None;
+        }
         let tap_head = self.note(
             id,
             TapEventKind::Exec,
             json!({"phase":"end","exit_code":exit_code,"timed_out":timed_out,
+            "delta":used_delta,"workspace_input_bytes":input_bytes,"workspace_output_bytes":output_bytes,
+            "workspace_sync_us":sync_time.as_micros() as u64,"sync_parts": phases,
             "stdout":result.stdout.sha256,"stderr":result.stderr.sha256,
             "stdout_bytes":result.stdout.total_len,"stderr_bytes":result.stderr.total_len}),
         );
@@ -643,7 +791,10 @@ impl<'vm> Hardware<'vm> {
 }
 
 fn fork_one(cp: &VmCheckpoint) -> Result<ChildVm> {
-    Ok(cp.vm_fork(1).map_err(fault)?.remove(0))
+    cp.vm_fork(1)
+        .map_err(fault)?
+        .pop()
+        .ok_or_else(|| fault("missing forked Linux worker"))
 }
 
 impl SandboxBackend for LinuxVmmBackend {
@@ -661,15 +812,10 @@ impl SandboxBackend for LinuxVmmBackend {
                     .status(&spec.grant_jti)?
                     .check_usable(state::now_unix())?;
                 hw.check_new_worker(&spec.id, 1)?;
-                let source = spec
-                    .source
-                    .as_deref()
-                    .map(|p| state::check_source(&hw.root, p))
-                    .transpose()?;
                 hw.provision(
-                    BranchIdentity::root(spec.id),
+                    BranchIdentity::root(spec.id.clone()),
                     epoch,
-                    source.as_deref(),
+                    Origin::New(&spec),
                     fork_one(&hw.golden)?,
                 )
             })
@@ -678,6 +824,20 @@ impl SandboxBackend for LinuxVmmBackend {
     fn workspace_root(&self, id: &VmId) -> Result<PathBuf> {
         let id = id.clone();
         self.run(move |hw| Ok(hw.worker(&id)?.workspace()))
+    }
+    fn edit_workspace(&self, id: &VmId) -> Result<PathBuf> {
+        let id = id.clone();
+        self.run(move |hw| {
+            hw.gated(|hw| {
+                // A parked worker is sealed together with the digest of its workspace, and
+                // could not be loaded any more once that has changed.
+                hw.resume(&id)?;
+                let worker = hw.worker(&id)?;
+                worker.active()?;
+                worker.retire_checkpoint()?;
+                Ok(worker.workspace())
+            })
+        })
     }
     fn snapshot(&self, id: &VmId) -> Result<SnapshotId> {
         let id = id.clone();
@@ -688,9 +848,18 @@ impl SandboxBackend for LinuxVmmBackend {
                 worker.retire_checkpoint()?;
                 let ram = worker.active()?.checkpoint().map_err(fault)?;
                 let path = worker.workspace();
+                let dependency = worker.dependency();
+                let snap =
+                    SnapshotId::new(format!("linux-{}", try_random_hex()?)).map_err(fault)?;
                 let tree = hw.store.capture(&path)?;
-                let snap = SnapshotId::new(format!("linux-{}", random_hex())).map_err(fault)?;
-                hw.snapshots.insert(snap.clone(), (ram, tree));
+                hw.snapshots.insert(
+                    snap.clone(),
+                    Snapshot {
+                        ram,
+                        tree,
+                        dependency,
+                    },
+                );
                 hw.note(
                     &id,
                     TapEventKind::Lifecycle,
@@ -703,14 +872,14 @@ impl SandboxBackend for LinuxVmmBackend {
     fn release_snapshot(&self, id: &SnapshotId) -> Result<()> {
         let id = id.clone();
         self.run(move |hw| {
-            let (_, tree) = hw
+            let Snapshot { tree, .. } = hw
                 .snapshots
                 .get(&id)
                 .ok_or_else(|| BackendError::SnapshotNotFound(id.clone()))?;
             if !hw
                 .snapshots
                 .iter()
-                .any(|(other, (_, t))| other != &id && t == tree)
+                .any(|(other, other_snap)| other != &id && &other_snap.tree == tree)
             {
                 hw.store.remove_unreferenced(tree)?;
             }
@@ -734,9 +903,8 @@ impl SandboxBackend for LinuxVmmBackend {
                 parent.retire_checkpoint()?;
                 let machine = fork_one(&parent.active()?.checkpoint().map_err(fault)?)?;
                 let branch = parent.identity.fork().named(req.child);
-                let path = parent.workspace();
                 let epoch = epoch.unwrap_or(parent.epoch);
-                hw.provision(branch, epoch, Some(&path), machine)
+                hw.provision(branch, epoch, Origin::Fork(&req.parent), machine)
             })
         })
     }
@@ -777,7 +945,7 @@ impl SandboxBackend for LinuxVmmBackend {
         let (id, base) = (id.clone(), base.clone());
         self.run(move |hw| {
             let path = hw.worker(&id)?.workspace();
-            let (_, tree) = hw
+            let Snapshot { tree, .. } = hw
                 .snapshots
                 .get(&base)
                 .ok_or(BackendError::SnapshotNotFound(base))?;
@@ -794,16 +962,21 @@ impl SandboxBackend for LinuxVmmBackend {
                 let branch = worker.identity.rewind();
                 let epoch = worker.epoch;
                 let path = worker.workspace();
-                let (cp, tree) = hw
+                let dependency = worker.dependency();
+                let snapshot = hw
                     .snapshots
                     .get(&to)
                     .ok_or_else(|| BackendError::SnapshotNotFound(to.clone()))?;
-                let mut machine = fork_one(cp)?;
+                if snapshot.dependency != dependency {
+                    return Err(fault("snapshot dependency mismatch"));
+                }
+                let mut machine = fork_one(&snapshot.ram)?;
                 // Transfer the old machine's mandate only after the atomic
                 // workspace swap succeeds.
-                hw.store.rollback(&path, tree)?;
+                hw.store.rollback(&path, &snapshot.tree)?;
                 machine.succeed(branch.clone(), epoch).map_err(fault)?;
                 let worker = hw.worker(&id)?;
+                worker.synced_workspace = None;
                 worker.identity = branch;
                 worker.machine = Some(machine);
                 worker.interrupted = false;
@@ -865,9 +1038,8 @@ impl SandboxBackend for LinuxVmmBackend {
                 let dir = worker.dir.clone();
                 let (mut parked, file) = hw.read_parked(&dir)?;
                 file.verify().map_err(fault)?;
-                if parked.identity != hw.workers[&id].identity
-                    || parked.epoch != hw.workers[&id].epoch
-                {
+                let worker = hw.worker(&id)?;
+                if parked.identity != worker.identity || parked.epoch != worker.epoch {
                     return Err(fault("stale parked execution"));
                 }
                 parked.identity = next.branch.clone();

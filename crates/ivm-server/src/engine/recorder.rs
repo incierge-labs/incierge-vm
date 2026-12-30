@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Entry {
-    mode: u32,
+    pub(super) mode: u32,
     pub(super) kind: String,
     pub(super) contents: Option<Sha256Digest>,
     // A scrubbed path or body cannot meet an exact file pin. Preserve
@@ -35,10 +35,6 @@ fn json(bytes: &impl Serialize) -> Refusable<Vec<u8>> {
 
 fn io(e: std::io::Error) -> ActionableRefusal {
     ActionableRefusal::unmeasurable(format!("cannot capture workspace: {e}"))
-}
-
-fn json_type() -> MediaType {
-    MediaType::new("application/json").unwrap()
 }
 
 impl FlightRecord {
@@ -229,7 +225,10 @@ impl Engine {
             let _reservation = reservation;
             self.change(|c| {
                 self.cas.publish_staged(c.tx, &batch, staged)?;
-                Ok(batch.refs.remove("scratch").unwrap())
+                batch
+                    .refs
+                    .remove("scratch")
+                    .ok_or_else(|| internal("missing staged scratch reference"))
             })
         })
     }
@@ -296,7 +295,7 @@ impl Engine {
         batch.add(
             "prompt",
             json(&serde_json::json!({"objective":task.objective,"constraints":task.constraints}))?,
-            json_type(),
+            MediaType::json(),
             redacted,
         );
         self.publish(c, FlightRecord::new(task, event, "recorded"), batch)
@@ -453,9 +452,14 @@ impl Engine {
         }
         if !withheld.is_empty() {
             withheld.sort();
-            batch.add("unmeasurable", json(&withheld)?, json_type(), redacted);
+            batch.add(
+                "unmeasurable",
+                json(&withheld)?,
+                MediaType::json(),
+                redacted,
+            );
         }
-        batch.add("tree", json(&tree)?, json_type(), redacted);
+        batch.add("tree", json(&tree)?, MediaType::json(), redacted);
         Ok(batch)
     }
 

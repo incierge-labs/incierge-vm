@@ -20,6 +20,18 @@ use crate::bus::{BusDevice, Context, Refusable, invalid, refuse, time_until};
 use crate::egress::MediaPolicy;
 use crate::secret::{Secret, redact};
 
+/// Resolve once, without a cached answer or local override. Reject the whole
+/// answer if any address is local. Callers must connect to this socket address.
+pub fn resolve_public(host: &str, port: u16, end: Instant) -> Refusable<SocketAddr> {
+    let endpoint = EndpointAddress::Dns {
+        host: host.into(),
+        port,
+        ttl: Duration::ZERO,
+        allow_local: false,
+    };
+    dns::Dns::default().address(host, &endpoint, end, false, &|| false)
+}
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Absolute cap for a bounded transfer on a synchronous host.
 const TRANSFER_TIMEOUT: Duration = Duration::from_millis(200);

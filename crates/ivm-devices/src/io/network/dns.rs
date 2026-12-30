@@ -89,7 +89,7 @@ fn local(ip: IpAddr) -> bool {
                     | [0x2002, ..] // 6to4
                     | [0x2001, 0, ..] // Teredo
                     | [0xfec0..=0xfeff, ..]) // site-local
-                || v6.to_ipv4().is_some_and(|v4| local(v4.into()))
+                || v6.to_ipv4().is_some()
         }
     }
 }
@@ -385,6 +385,7 @@ mod tests {
             "fe80::1",
             "fd00::1",
             "::ffff:127.0.0.1",
+            "::ffff:1.1.1.1",
             "::ffff:169.254.169.254",
         ]
         .map(|s| s.parse::<IpAddr>().unwrap())
