@@ -1,3 +1,6 @@
-# Keep the viewer's embedded assets identical on every checkout.
+# Keep embedded viewer and stage assets identical on every checkout.
 extensions/ivm-viewer/src/assets/style.css text eol=lf
 extensions/ivm-viewer/src/assets/page.js text eol=lf
+extensions/ivm-stage/src/stage.html text eol=lf
+extensions/ivm-stage/src/bridge.js text eol=lf
+extensions/ivm-stage/src/director.js text eol=lf

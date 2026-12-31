@@ -9,7 +9,6 @@ description = "Lane-scoped experience ledger, replay and workspace tools"
 [workspace]
 
 [dependencies]
-libc = "0.2"
 regex = "1"
 semver = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -21,6 +20,9 @@ toml = "1.1"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 ivm-windows-fs = { path = "../ivm-windows-fs" }

@@ -449,8 +449,11 @@ impl PatchApplier {
             {
                 return Err("file changed while preparing the edit; reread and retry".into());
             }
+            // Release both destination handles and the lock before MoveFileExW.
+            drop(current);
+            drop(original);
         }
-        temp.persist(file)?;
+        temp.into_temp_path().persist(file)?;
         #[cfg(unix)]
         File::open(parent)?.sync_all()?;
         Ok(())

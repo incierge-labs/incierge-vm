@@ -48,7 +48,9 @@ fn publish(path: &Path, page: &str) -> Result<()> {
     name.push(format!(".{}.tmp", std::process::id()));
     let temp = path.with_file_name(name);
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    let result = file.write_all(page.as_bytes()).and_then(|_| fs::rename(&temp, path));
+    let result = file.write_all(page.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&temp, path));
     if result.is_err() { let _ = fs::remove_file(temp); }
     Ok(result?)
 }
