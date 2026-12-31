@@ -50,6 +50,7 @@ jobs:
 
   apple:
     name: Layer 2 Apple Silicon compile and host units
+    needs: portable
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

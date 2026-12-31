@@ -163,6 +163,7 @@ class Pipeline(unittest.TestCase):
         self.assertIn("ExperienceContract.test_metrology", runs)
         self.assertNotIn("--workspace", runs)
         host = ci["jobs"]["apple"]
+        self.assertEqual(host.get("needs"), "portable")
         self.assertIn(host["runs-on"], ("macos-14", "macos-latest"))
         steps = commands(host)
         for cmd in ('test "$(uname -m)" = arm64', "cargo build --locked --workspace",
@@ -174,6 +175,22 @@ class Pipeline(unittest.TestCase):
             if line.startswith("cargo test"):
                 self.assertRegex(line, r"--no-run|--lib (board|tree)::tests:: \| tee ")
         self.assertNotIn("verify_gate.sh", steps + runs)
+
+    def test_macos_runner_peak(self):
+        # workflow() compares the entire offline parse with PyYAML when available.
+        jobs = workflow("ci.yml")["jobs"]
+        host = jobs["apple"]
+
+        def peak():
+            portable = jobs["portable"]["strategy"]["matrix"]["os"].count("macos-latest")
+            apple = int(host["runs-on"] == "macos-latest")
+            if host.get("needs") == "portable":
+                return max(portable, apple)
+            return portable + apple
+
+        self.assertEqual(peak(), 1)
+        del host["needs"]
+        self.assertEqual(peak(), 2)
 
     def test_viewer_checkout_uses_lf(self):
         attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
@@ -197,6 +214,8 @@ class Pipeline(unittest.TestCase):
         build = jobs["build"]
         self.assertEqual(build["needs"], "verify")
         rows = build["strategy"]["matrix"]["include"]
+        self.assertEqual([r["target"] for r in rows if r["runner"] == "macos-latest"],
+                         ["macos-arm64"])
         self.assertCountEqual([(r["target"], r["triple"]) for r in rows],
                               [(name, t[0]) for name, t in TARGETS.items()])
         self.assertEqual(build["runs-on"], "${{ matrix.runner }}")
