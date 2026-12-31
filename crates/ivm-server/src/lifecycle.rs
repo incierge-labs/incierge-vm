@@ -3,6 +3,8 @@
 pub mod environment;
 
 mod export;
+#[cfg(test)]
+pub(crate) use export::check_specification;
 pub(crate) use export::verify_court_archive;
 pub use export::{export, export_with_options};
 

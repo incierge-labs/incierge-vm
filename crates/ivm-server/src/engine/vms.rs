@@ -476,6 +476,7 @@ impl Engine {
                 task: task.id.clone(),
                 agent: agent.clone(),
                 state: VmState::Creating,
+                initial_snapshot: None,
                 execution: None,
                 epoch: Some(task.epoch),
             };
@@ -617,6 +618,7 @@ impl Engine {
                     task: task.id.clone(),
                     agent: pending.agent.clone(),
                     state: VmState::Live,
+                    initial_snapshot: Some(snapshot.clone()),
                     execution: None,
                     epoch: Some(task.epoch),
                 };
@@ -1350,27 +1352,106 @@ impl Engine {
         Ok(events)
     }
 
+    fn check_diff_base(&self, caller: &Caller, row: &VmRow, base: &SnapshotId) -> Result<()> {
+        if let Some(current) = self.clean_view(caller, row)? {
+            let saved = match self.check_snapshot(row, base) {
+                Err(VmError::Backend(BackendError::SnapshotNotFound(_))) => {
+                    return Err(withheld().into());
+                }
+                other => other?,
+            };
+            let source = saved.execution.ok_or_else(withheld)?;
+            let origin = self.change(|c| c.execution(&source))?.identity;
+            if origin.epoch != current.identity.epoch
+                || origin.task != current.identity.task
+                || origin.agent != current.identity.agent
+            {
+                return Err(withheld().into());
+            }
+        } else {
+            self.check_snapshot(row, base)?;
+        }
+        Ok(())
+    }
+
+    /// Only the VM's recorded creation root may be reviewed across a handoff.
+    fn export_root<'a>(&self, row: &'a VmRow) -> Result<&'a SnapshotId> {
+        let id = row
+            .initial_snapshot
+            .as_ref()
+            .ok_or_else(|| invalid("no recorded initial snapshot, specify --base"))?;
+        match self.check_snapshot(row, id) {
+            Ok(_) => return Ok(id),
+            Err(VmError::Backend(BackendError::SnapshotNotFound(_))) => {}
+            Err(e) => return Err(e),
+        }
+
+        // Handoff changes the VM owner, but snapshot keys retain the creator.
+        // Follow this VM's executions only, stopping at a fork boundary.
+        let mut origin = row.clone();
+        origin.agent = self.change(|c| {
+            let mut execution = c.execution(row.execution.as_ref().ok_or_else(withheld)?)?;
+            while let Some(parent) = &execution.parent {
+                let previous = c.execution(parent)?;
+                if previous.identity.branch.vm() != &row.vm || previous.identity.task != row.task {
+                    break;
+                }
+                execution = previous;
+            }
+            Ok(execution.identity.agent)
+        })?;
+        self.check_snapshot(&origin, id)?;
+        Ok(id)
+    }
+
+    /// Bind review, hashing and publication to the same quiescent VM execution.
+    pub fn export_workspace(
+        &self,
+        caller: &Caller,
+        p: &crate::rpc::ExportWorkspaceParams,
+    ) -> Result<crate::rpc::ExportReport> {
+        self.export_workspace_with_reserved(caller, p, &[])
+    }
+
+    /// Apply additional reserved workspace components throughout export.
+    pub fn export_workspace_with_reserved(
+        &self,
+        caller: &Caller,
+        p: &crate::rpc::ExportWorkspaceParams,
+        reserved: &[&str],
+    ) -> Result<crate::rpc::ExportReport> {
+        p.validate().map_err(invalid)?;
+        self.with_vm(&p.vm, || {
+            let row = self.live_vm(caller, &p.vm)?;
+            let identity = self.backend.identity(&p.vm)?;
+            if row.execution.as_ref() != Some(identity.execution()) || identity.vm() != &p.vm {
+                return Err(invalid("workspace execution does not match the VM").into());
+            }
+            let base = if let Some(id) = &p.base {
+                self.check_diff_base(caller, &row, id)?;
+                Some(id)
+            } else {
+                self.clean_view(caller, &row)?;
+                if p.unreviewed {
+                    None
+                } else {
+                    Some(self.export_root(&row)?)
+                }
+            };
+            let dest = super::export::destination(&p.dest).map_err(BackendError::from)?;
+            let control = self.layout.dir().canonicalize().map_err(BackendError::from)?;
+            state::check_export(&control, &dest)?;
+            self.egress.check_source(&dest)?;
+            let before = self.backend.export_base(&p.vm, base, &dest)?;
+            let root = self.backend.workspace_root(&p.vm)?;
+            super::export::publish(p, &root, before.as_deref(), &dest, reserved).map_err(Into::into)
+        })
+    }
+
     pub fn diff(&self, caller: &Caller, vm: &VmId, base: &SnapshotId) -> Result<Vec<DiffEntry>> {
         self.with_vm(vm, || {
             let row = self.live_vm(caller, vm)?;
-            if let Some(current) = self.clean_view(caller, &row)? {
-                let saved = match self.check_snapshot(&row, base) {
-                    Err(VmError::Backend(BackendError::SnapshotNotFound(_))) => {
-                        return Err(withheld().into());
-                    }
-                    other => other?,
-                };
-                let source = saved.execution.ok_or_else(withheld)?;
-                let origin = self.change(|c| c.execution(&source))?.identity;
-                if origin.epoch != current.identity.epoch
-                    || origin.task != current.identity.task
-                    || origin.agent != current.identity.agent
-                {
-                    return Err(withheld().into());
-                }
-            } else {
-                self.check_snapshot(&row, base)?;
-            }
+            self.check_diff_base(caller, &row, base)?;
             Ok(self.backend.diff(vm, base)?)
         })
     }

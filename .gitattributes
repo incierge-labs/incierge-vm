@@ -1,0 +1,3 @@
+# Keep the viewer's embedded assets identical on every checkout.
+extensions/ivm-viewer/src/assets/style.css text eol=lf
+extensions/ivm-viewer/src/assets/page.js text eol=lf

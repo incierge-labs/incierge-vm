@@ -126,6 +126,10 @@ impl Install {
     }
 
     fn serve(&self) -> Daemon {
+        self.serve_with_diff_gate(false)
+    }
+
+    fn serve_with_diff_gate(&self, require_diff: bool) -> Daemon {
         if !self.path("wag").exists() {
             let wag = WagLedger::create(self.path("wag")).unwrap();
             wag.issue_root(grant("root", None, 10000), 0).unwrap();
@@ -135,7 +139,10 @@ impl Install {
         let archive = image("fetch_dev_rootfs.py");
         let mut config = json!({
             "verifier":{"argv":["/usr/bin/grep","-qx",SOURCE]},
-            "court":{"offset":0,"required":b"good","historical_failure":b"bad","artifact_path":"answer"}
+            "court":{
+                "offset":0,"required":b"good","historical_failure":b"bad","artifact_path":"answer",
+                "require_nonempty_workspace_diff":require_diff
+            }
         });
         if self.path("credential").exists() {
             config["agents"] = json!([{
@@ -331,7 +338,7 @@ fn signed_install_preflight_and_schema() {
 #[test]
 fn sealed_export_rejects_drift_and_purge_requires_exclusive_confirmation() {
     let host = Install::new();
-    let daemon = host.serve();
+    let daemon = host.serve_with_diff_gate(true);
     host.seal();
     host.refused(&["purge-data", "wag", "--confirm"]);
     host.refused(&["uninstall", ".", "wag", "--confirm", "--purge-data"]);
@@ -371,6 +378,7 @@ fn sealed_export_rejects_drift_and_purge_requires_exclusive_confirmation() {
     fs::write(&manifest, signed).unwrap();
     let exported = host.ok(&["export-data", "wag", "export", "--scrub-verify"]);
     assert_eq!(exported["scrub_verified"], true);
+    assert_eq!(exported["complete"], true);
     let root = exported["root"].as_str().unwrap();
     host.refused(&["export-data", "wag", "export"]);
     assert!(!host.path("export/operator.token").exists());

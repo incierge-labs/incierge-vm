@@ -56,6 +56,16 @@ pub(crate) fn check_source(root: &Path, source: &Path) -> Result<PathBuf, Backen
     Ok(source)
 }
 
+/// The destination has already been resolved relative to a checked host directory.
+pub(crate) fn check_export(root: &Path, dest: &Path) -> Result<(), BackendError> {
+    if dest.starts_with(root) || root.starts_with(dest) {
+        return Err(BackendError::InvalidRequest(
+            "export overlaps the state directory".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Reject malformed requests before anything is charged.
 pub(crate) fn check_exec(req: &ExecRequest) -> Result<(), BackendError> {
     check_arguments(req, false)

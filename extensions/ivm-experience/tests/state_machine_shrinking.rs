@@ -5,7 +5,6 @@ use serde::Serialize;
 use std::{
     fs::{self, File},
     path::Path,
-    process::Command,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -139,17 +138,25 @@ fn atom(lane: &str, epoch: u64, op: Op) -> Result<Atom> {
     f.seal()
 }
 
-fn resources(dir: &Path, descriptors: usize) -> Result<()> {
+fn resources(dir: &Path, #[cfg(unix)] descriptors: usize) -> Result<()> {
     let files = fs::read_dir(dir)?.count();
-    let fds = fs::read_dir("/dev/fd")?.count();
-    if files != 3 || !dir.join(".metadata_never_index").is_file() || fds != descriptors {
-        return Err(format!(
-            "resource count {files} entries, {fds} descriptors (expected {descriptors})"
-        )
-        .into());
+    // Windows keeps the rollback journal pinned and commits by truncation.
+    #[cfg(windows)]
+    if fs::metadata(dir.join("index.sqlite-journal"))?.len() != 0 {
+        return Err("unfinalized SQLite journal".into());
+    }
+    let expected = if cfg!(windows) { 4 } else { 3 };
+    if files != expected || !dir.join(".metadata_never_index").is_file() {
+        return Err(format!("unexpected store contents ({files} entries)").into());
+    }
+    #[cfg(unix)]
+    if fs::read_dir("/dev/fd")?.count() != descriptors {
+        return Err("descriptor count changed".into());
     }
     File::open(dir.join("atoms.chain.jsonl"))?.try_lock()?;
+    #[cfg(unix)]
     let children = child_processes()?;
+    #[cfg(unix)]
     if !children.is_empty() {
         return Err(format!("unreaped children {children:?}").into());
     }
@@ -158,8 +165,9 @@ fn resources(dir: &Path, descriptors: usize) -> Result<()> {
 
 // Filter by parent in the process enumerator itself. pgrep excludes its
 // own PID, so it never needs to be subtracted from a system-wide count.
+#[cfg(unix)]
 fn child_processes() -> Result<Vec<u32>> {
-    let output = Command::new("pgrep")
+    let output = std::process::Command::new("pgrep")
         .arg("-P")
         .arg(std::process::id().to_string())
         .output()?;
@@ -191,6 +199,7 @@ fn run(trace: &[Op]) -> Result<()> {
     store.append_batch(&expected)?;
     store.append(&atom("right", 1, Op::Append)?)?;
     let mut resolution = None;
+    #[cfg(unix)]
     let descriptors = fs::read_dir("/dev/fd")?.count();
     for (i, &op) in trace.iter().enumerate() {
         let before = fs::read(&chain)?;
@@ -299,15 +308,22 @@ fn run(trace: &[Op]) -> Result<()> {
         {
             return Err("invalid reuse selection".into());
         }
-        resources(dir, descriptors)?;
+        resources(dir, #[cfg(unix)] descriptors)?;
     }
     Ok(())
 }
 
 #[test]
 fn state_machine() {
+    #[cfg(unix)]
+    check_child_observation();
+    run_seeds();
+}
+
+#[cfg(unix)]
+fn check_child_observation() {
     // A reader blocked on an open pipe remains observable until we send EOF.
-    let mut reader = Command::new("cat")
+    let mut reader = std::process::Command::new("cat")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -315,6 +331,9 @@ fn state_machine() {
     assert!(reader.wait().unwrap().success());
     assert_eq!(observed.unwrap(), [reader.id()]);
     assert!(child_processes().unwrap().is_empty());
+}
+
+fn run_seeds() {
     for seed in (0xace5..0xace5 + 19).chain([0x12345]) {
         let trace = generate(seed);
         if let Err(e) = run(&trace) {

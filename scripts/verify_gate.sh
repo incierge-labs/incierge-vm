@@ -146,6 +146,7 @@ sign_binary() {
 court=$(cat "$work/artifacts.court")
 ivm="$CARGO_TARGET_DIR/debug/ivm"
 python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_formal_gates.py"
+python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_verify_handoff.py"
 # Includes the signed scripts/run_comparative_eval.py pair and host control.
 python3 -B -m unittest discover -s "$ROOT/scripts/tests" -p "test_comparative_eval.py"
 for helper in "$ivm" "$court"; do
@@ -187,6 +188,32 @@ python3 - "$work/results" "$work/artifacts.names" <<'PYTHON'
 import re, sys
 # Package, binary and full name of each: a test elsewhere that is called the same is another one.
 required = """
+ivm-proto ivm_proto isolation::tests::receipt_tiers_round_trip_without_a_default
+ivm-proto ivm_proto isolation::tests::evidence_only_satisfies_its_own_or_lower_requirements
+ivm-oracle ivm_oracle quarantine::paths::tests::workspace_names_have_one_portable_key
+ivm-oracle ivm_oracle quarantine::paths::tests::link_targets_are_relative_to_the_containing_directory
+ivm-oracle ivm_oracle quarantine::paths::tests::reservations_match_whole_components_and_require_single_names
+ivm-oracle ivm_oracle quarantine::tests::source_and_test_additions_pass_without_review
+ivm-oracle ivm_oracle quarantine::tests::help_checks_and_command_arguments_are_distinct
+ivm-oracle ivm_oracle quarantine::tests::nested_test_conditions_retain_each_requirement
+ivm-oracle ivm_oracle quarantine::tests::module_source_changes_require_review
+ivm-oracle ivm_oracle quarantine::tests::cargo_test_disabling_requires_review
+ivm-oracle ivm_oracle quarantine::tests::cargo_test_settings_and_comments_preserve_coverage
+ivm-oracle ivm_oracle quarantine::tests::slash_comments_depend_on_the_source_language
+ivm-oracle ivm_oracle quarantine::tests::canonical_path_aliases_are_refused
+ivm-oracle ivm_oracle quarantine::tests::new_test_restrictions_always_take_precedence
+ivm-oracle ivm_oracle quarantine::tests::missing_review_refuses_test_removal_or_build_changes
+ivm-oracle ivm_oracle quarantine::tests::test_identity_follows_the_file_at_each_link_version
+ivm-oracle ivm_oracle quarantine::tests::manifest_requires_unambiguous_names_and_known_link_targets
+ivm-oracle ivm_oracle quarantine::tests::signed_review_binds_manifest_and_tier_and_cannot_override_class_b
+ivm-oracle ivm_oracle quarantine::tests::only_standalone_doc_attributes_can_describe_skip
+ivm-oracle ivm_oracle quarantine::tests::reservations_apply_to_manifest_entries_and_resolved_link_targets
+ivm-server quarantine_and_tamper_gate source_changes_and_review_conditions_use_the_same_command
+ivm-server quarantine_and_tamper_gate handoff_inputs_must_be_regular_files
+ivm-server quarantine_and_tamper_gate signed_test_removal_requires_the_reviewed_manifest_and_tier
+ivm-server quarantine_and_tamper_gate directory_evidence_does_not_meet_the_vm_requirement
+ivm-server quarantine_and_tamper_gate directory_backend_checks_mode_before_claiming_state
+ivm-server quarantine_and_tamper_gate unattended_serve_refuses_before_ledger_or_socket_setup
 ivm-server v0_1_living_scenarios scenario_1_environment_preflight
 ivm-server v0_1_living_scenarios scenario_2_multifile_repair
 ivm-server v0_1_living_scenarios scenario_3_daemon_restart
@@ -280,6 +307,13 @@ ivm-assurance faults disk::a_full_disk_cannot_exhaust_the_next_scenario
 ivm-devices ivm_devices workspace::tests::host_replacement_publishes_a_complete_new_file
 ivm-bench ivm_bench report::tests::samples_within_one_counter_tick_remain_zero_and_finite
 ivm-oracle os_agent an_agent_repairs_compiles_tests_and_is_accepted_by_others
+ivm-oracle os_agent passing_the_same_number_of_different_visible_tests_is_insufficient
+ivm-oracle os_agent an_agent_does_not_claim_what_it_cannot_do
+ivm-oracle os_agent what_the_kernel_has_not_seen_or_the_source_does_not_make_is_refused
+ivm-oracle os_agent a_false_claim_does_not_hide_that_the_source_cannot_be_read
+ivm-oracle os_agent a_verdict_needs_the_verifier_and_the_current_epoch
+ivm-oracle os_agent the_examiner_tells_all_ends_of_a_program_apart
+ivm-oracle os_agent a_court_without_tests_is_none
 ivm-vmm os processes_cannot_access_the_kernel
 ivm-vmm os_core files_are_intact_after_a_power_failure_at_any_write
 ivm-vmm os_compiler everything_in_the_language_means_the_same_as_in_c
@@ -294,6 +328,20 @@ ivm-server engine only_a_pass_of_the_verifier_permits_a_commit
 ivm-devices ivm_devices topology::tests::a_verifier_has_the_done_gate_and_nothing_else
 ivm-lifecycle decision a_hundred_jobs_survive_a_manager_that_is_killed_in_the_middle_of_them
 ivm-oracle trials random_operations_neither_make_nor_lose_anything
+ivm-oracle trials trials_tell_a_good_change_from_every_bad_one
+ivm-oracle trials a_program_that_keeps_the_time_is_noticed_every_time
+ivm-oracle trials an_exit_that_is_no_code_is_not_cut_down_to_one
+ivm-oracle trials a_patch_changes_only_the_code_that_it_was_made_for
+ivm-oracle trials a_layout_that_is_not_in_the_machine_is_an_error
+ivm-oracle trials a_settled_result_stays_as_it_is
+ivm-oracle trials a_result_that_nobody_has_seen_is_not_settled_by_an_empty_input
+ivm-oracle trials failures_of_the_past_are_executed_again_with_the_new_code
+ivm-oracle trials an_archive_that_does_not_show_the_failure_or_was_changed_says_nothing
+ivm-oracle trials inputs_may_be_made_with_a_limit_of_zero
+ivm-oracle trials a_machine_that_is_not_deterministic_is_noticed
+ivm-oracle trials a_machine_that_fails_the_same_way_each_time_is_not_said_to_have_changed
+ivm-oracle trials the_rules_find_what_the_trials_have_seen
+ivm-oracle trials a_freeze_that_fails_leaves_the_archive_as_it_was
 ivm-oracle transport state_round_trip
 ivm-vmm kernel cold_boot_to_power_off_takes_less_than_5_ms
 ivm-attest enclave the_enclave_signs_and_only_its_own_key_verifies
@@ -342,6 +390,9 @@ ivm-oracle trials deleted_checkpoint_and_note_cannot_disappear_from_inventory
 ivm-oracle trials loaded_ram_survives_source_truncation
 ivm-vmm persist a_machine_goes_on_from_a_file_that_it_never_changes
 ivm-oracle decision current_epoch_wins_once_and_survives_worker_destruction
+ivm-oracle decision a_past_failure_that_no_rule_is_about_is_still_a_failure
+ivm-oracle decision a_witness_passes_on_how_long_its_handler_may_wait
+ivm-oracle decision fabricated_claim_and_reintroduced_race_are_signed_failures
 ivm-server ivm_server spine::tests::internally_valid_foreign_backup_is_rejected_before_rotation
 ivm-attest enclave a_seal_needs_all_three_signatures
 ivm-attest ivm_attest hybrid::tests::ml_dsa_65_verifies_exactly_what_the_nist_vectors_say

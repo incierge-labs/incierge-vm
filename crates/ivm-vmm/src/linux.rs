@@ -16,6 +16,7 @@ use crate::fdt::Fdt;
 use crate::gic;
 use crate::machine;
 use crate::memory::PAGE_SIZE;
+use crate::schedule::VcpuTopology;
 use crate::sys::Reg;
 use crate::vcpu::Vcpu;
 use crate::vm::{Perms, Vm};
@@ -36,8 +37,6 @@ const SHARED: u32 = 0;
 const PRIVATE: u32 = 1;
 const EDGE: u32 = 1;
 const LEVEL: u32 = 4;
-/// For private ones: they go to CPU 0.
-const TO_CPU0: u32 = 1 << 8;
 /// Of the UART and of the bus, which nothing here depends on.
 const CLOCK_HZ: u32 = 1_843_200;
 
@@ -142,6 +141,29 @@ impl LinuxGuest<'_> {
     /// Put everything into the RAM of `vm`, which must not have any at [`LINUX_RAM`]
     /// yet. Then [`LinuxEntry::power_on`] makes a vCPU for it.
     pub fn load<B: HypervisorBackend>(&self, vm: &mut Vm<B>) -> Result<LinuxEntry> {
+        let (initramfs, tree_at, tree) = self.prepare_tree(VcpuTopology::SINGLE)?;
+        let entry = LINUX_RAM + self.image.offset;
+        vm.map_ram(LINUX_RAM, self.ram_bytes, Perms::RWX)?;
+        vm.map_ram(generation::BASE, generation::SIZE, Perms::R)?;
+        vm.write(entry, &self.image.bytes)?;
+        vm.write(initramfs, self.initramfs)?;
+        vm.write(tree_at, &tree)?;
+        Ok(LinuxEntry {
+            kernel: entry,
+            device_tree: tree_at,
+        })
+    }
+
+    /// Build the full Linux FDT for a proposed CPU count without mapping RAM.
+    /// This validates the description only. [`Self::load`] still boots one CPU
+    /// until the runtime can service PSCI CPU_ON and secondary interrupts.
+    pub fn device_tree_for_vcpus(&self, vcpus: usize) -> Result<Vec<u8>> {
+        let (_, _, tree) = self.prepare_tree(VcpuTopology::new(vcpus)?)?;
+        Ok(tree)
+    }
+
+    /// Addresses of the initramfs and tree, and the bytes to write for the tree.
+    fn prepare_tree(&self, topology: VcpuTopology) -> Result<(u64, u64, Vec<u8>)> {
         let ram_end = self.check()?;
         let entry = LINUX_RAM + self.image.offset;
         // Right behind the kernel, where it surely can access them.
@@ -150,7 +172,7 @@ impl LinuxGuest<'_> {
         let tree_at = initramfs.end.next_multiple_of(PAGE_SIZE as u64);
         // Only bootargs has variable length. Size the fixed part without copying
         // any caller-supplied bytes, including the final four-byte alignment.
-        let fixed = self.device_tree(&initramfs, &[0; 32], "").len();
+        let fixed = self.device_tree(topology, &initramfs, &[0; 32], "").len();
         let size = tree_size(fixed, self.command_line.len())?;
         if tree_at
             .checked_add(u64::from(size))
@@ -160,21 +182,15 @@ impl LinuxGuest<'_> {
                 "the kernel and its files do not fit into RAM",
             ));
         }
-        let tree = self.device_tree(&initramfs, &machine::random()?, self.command_line);
+        let seed = machine::random()?;
+        let tree = self.device_tree(topology, &initramfs, &seed, self.command_line);
         debug_assert_eq!(tree.len(), size as usize);
-        vm.map_ram(LINUX_RAM, self.ram_bytes, Perms::RWX)?;
-        vm.map_ram(generation::BASE, generation::SIZE, Perms::R)?;
-        vm.write(entry, &self.image.bytes)?;
-        vm.write(initramfs.start, self.initramfs)?;
-        vm.write(tree_at, &tree)?;
-        Ok(LinuxEntry {
-            kernel: entry,
-            device_tree: tree_at,
-        })
+        Ok((initramfs.start, tree_at, tree))
     }
 
     fn device_tree(
         &self,
+        topology: VcpuTopology,
         initramfs: &std::ops::Range<u64>,
         seed: &[u8; 32],
         command_line: &str,
@@ -198,19 +214,7 @@ impl LinuxGuest<'_> {
                 memory.texts("device_type", &["memory"]);
                 memory.longs("reg", &[LINUX_RAM, self.ram_bytes as u64]);
             });
-            root.node("cpus", |cpus| {
-                cpus.words("#address-cells", &[1]);
-                cpus.words("#size-cells", &[0]);
-                cpus.node("cpu@0", |cpu| {
-                    cpu.texts("device_type", &["cpu"]);
-                    cpu.texts("compatible", &["arm,armv8"]);
-                    cpu.words("reg", &[0]);
-                });
-            });
-            root.node("psci", |psci| {
-                psci.texts("compatible", &["arm,psci-1.0", "arm,psci-0.2"]);
-                psci.texts("method", &["hvc"]);
-            });
+            root.arm_cpus(topology);
             root.node(
                 &format!("interrupt-controller@{:x}", gic::DISTRIBUTOR),
                 |node| {
@@ -227,10 +231,8 @@ impl LinuxGuest<'_> {
                 timer.flag("always-on");
                 // Secure, physical, virtual, and that of the hypervisor.
                 let lines = [13, 14, gic::VTIMER - 16, 10];
-                timer.words(
-                    "interrupts",
-                    &lines.map(|n| [PRIVATE, n, LEVEL | TO_CPU0]).concat(),
-                );
+                let flags = LEVEL | topology.timer_cpu_mask();
+                timer.words("interrupts", &lines.map(|n| [PRIVATE, n, flags]).concat());
             });
             root.node("clock", |clock| {
                 clock.texts("compatible", &["fixed-clock"]);
@@ -280,7 +282,11 @@ mod tests {
             command_line: "",
             ram_bytes: 1 << 28,
         };
-        let size = |args: &str| guest.device_tree(&(0..0), &[0; 32], args).len();
+        let size = |args: &str| {
+            guest
+                .device_tree(VcpuTopology::SINGLE, &(0..0), &[0; 32], args)
+                .len()
+        };
         for args in ["", "a", "abc", "abcd", "console=ttyS0"] {
             assert_eq!(
                 tree_size(size(""), args.len()).unwrap() as usize,
@@ -300,6 +306,56 @@ mod tests {
                 Err(Error::InvalidLinux(_))
             ));
         }
+    }
+
+    #[test]
+    fn linux_tree_checks_cpu_count_and_sizes_the_requested_topology() {
+        let image = LinuxImage::parse(&image()).unwrap();
+        let mut guest = LinuxGuest {
+            image: &image,
+            initramfs: &[],
+            command_line: "console=ttyS0",
+            ram_bytes: 1 << 28,
+        };
+        for count in [0, crate::MAX_VCPUS + 1, usize::MAX] {
+            assert!(matches!(
+                guest.device_tree_for_vcpus(count),
+                Err(Error::InvalidLinux(_))
+            ));
+        }
+        let single = guest.device_tree_for_vcpus(1).unwrap();
+        let eight = guest.device_tree_for_vcpus(8).unwrap();
+        assert!(eight.len() > single.len());
+        // Check the assembled Linux tree too. Sizing, CPU nodes and timer
+        // routing must all use the same topology, including intermediate counts.
+        for count in 1..=crate::MAX_VCPUS {
+            let tree = guest.device_tree_for_vcpus(count).unwrap();
+            let lines = crate::fdt::tests::read(&tree);
+            let cpus: Vec<_> = lines
+                .iter()
+                .filter(|line| line.starts_with("/cpus/cpu@"))
+                .collect();
+            assert_eq!(cpus.len(), count);
+            for (id, path) in cpus.into_iter().enumerate() {
+                assert_eq!(path, &format!("/cpus/cpu@{id:x}/"));
+            }
+            assert_eq!(lines.iter().filter(|line| *line == "/psci/").count(), 1);
+            let flags = (0..count).fold(4_u32, |mask, id| mask | (1 << (8 + id)));
+            let timer = [13, 14, 11, 10]
+                .into_iter()
+                .flat_map(|irq| [1, irq, flags])
+                .flat_map(u32::to_be_bytes)
+                .collect::<Vec<_>>();
+            assert!(lines.contains(&format!("interrupts={timer:?}")));
+        }
+
+        // Pad bootargs until only the one-CPU tree fits in a page.
+        let extra = (PAGE_SIZE - single.len()) & !3;
+        let args = "x".repeat(guest.command_line.len() + extra);
+        guest.command_line = &args;
+        guest.ram_bytes = (image.size as usize).next_multiple_of(PAGE_SIZE) + PAGE_SIZE;
+        assert!(guest.device_tree_for_vcpus(1).is_ok());
+        assert!(guest.device_tree_for_vcpus(8).is_err());
     }
 
     #[test]

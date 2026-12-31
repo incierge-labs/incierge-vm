@@ -13,6 +13,7 @@ pub mod model;
 pub mod page;
 pub mod protocol;
 pub mod query;
+pub mod replay;
 pub mod serve;
 pub mod store;
 pub mod wire;

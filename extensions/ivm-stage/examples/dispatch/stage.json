@@ -1,0 +1,24 @@
+{
+  "title": "Parcel shift",
+  "artifact_path": "index.html",
+  "verification_receipt": null,
+  "incomplete_items": ["Travel time and traffic are outside this simulation."],
+  "acts": [
+    {
+      "title": "Can six couriers clear the depot?",
+      "why": "Watch the orange parcels. Each courier can carry 18, so six leave 12 parcels waiting.",
+      "inputs": {"couriers": 6, "parcels": 120},
+      "verified": false
+    },
+    {
+      "title": "One more courier",
+      "why": "Keep the parcel count fixed. A seventh courier raises capacity to 126 and clears the backlog.",
+      "inputs": {"couriers": 7, "parcels": 120}
+    },
+    {
+      "title": "No couriers on shift",
+      "why": "At zero capacity the entire load waits. Drag the slider to find the first team size that clears it.",
+      "inputs": {"couriers": 0, "parcels": 120}
+    }
+  ]
+}

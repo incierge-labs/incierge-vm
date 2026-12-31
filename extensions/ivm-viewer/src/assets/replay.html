@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flight replay · ivm</title>
+<style>{style}</style>
+</head>
+<body>
+<header>
+  <div class="label">IVM / FLIGHT REPLAY <span id="edition"></span></div>
+  <h1>Execution history</h1>
+  <p>{banner}</p>
+</header>
+<main>
+  <noscript>Enable JavaScript to inspect this offline replay.</noscript>
+  <section aria-label="Playback">
+    <div class="controls">
+      <button id="back">Step back</button>
+      <button id="play">Play</button>
+      <button id="pause">Pause</button>
+      <button id="forward">Step forward</button>
+      <label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>16</option></select> ×</label>
+      <label>Align by <select id="mode"><option value="step_aligned">Active step</option><option value="wall_aligned">Wall clock</option></select></label>
+    </div>
+    <input id="seek" type="range" min="0" value="0" aria-label="Display position">
+    <div class="controls">
+      <output id="time"></output>
+      <button id="failure">Next failure</button>
+      <button id="diff">Next diff</button>
+    </div>
+    <p class="cursor"><b>Display only</b> · Seeking changes the viewer position. It cannot change VM state, fork or roll back.</p>
+  </section>
+  <div class="workspace">
+    <nav aria-label="Flight timeline"><h2>Timeline</h2><div id="list"></div></nav>
+    <section aria-label="Selected flight">
+      <div id="position"></div>
+      <div id="detail"></div>
+    </section>
+  </div>
+  <section id="comparison">
+    <h2>Sibling branch comparison</h2>
+    <p id="empty">No sibling forks were recorded for the same parent, task and epoch.</p>
+    <div id="compare" hidden>
+      <div class="controls">
+        <label>Parent <select id="group"></select></label>
+        <label>Left <select id="left"></select></label>
+        <label>Right <select id="right"></select></label>
+      </div>
+      <p id="alignment"></p>
+      <div class="columns"><article id="a"></article><article id="b"></article></div>
+    </div>
+  </section>
+  <footer id="head"></footer>
+</main>
+<script type="application/json" id="replay">{data}</script>
+<script>{script}</script>
+</body>
+</html>

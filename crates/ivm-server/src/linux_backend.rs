@@ -839,6 +839,27 @@ impl SandboxBackend for LinuxVmmBackend {
             })
         })
     }
+    fn export_base(
+        &self,
+        vm: &VmId,
+        base: Option<&SnapshotId>,
+        dest: &Path,
+    ) -> Result<Option<PathBuf>> {
+        let (vm, base, dest) = (vm.clone(), base.cloned(), dest.to_owned());
+        self.run(move |hw| {
+            state::check_export(&hw.root, &dest)?;
+            hw.worker(&vm)?.active()?;
+            base.map(|id| {
+                let snapshot = hw
+                    .snapshots
+                    .get(&id)
+                    .ok_or(BackendError::SnapshotNotFound(id))?;
+                hw.store.verified_tree(&snapshot.tree)
+            })
+            .transpose()
+        })
+    }
+
     fn snapshot(&self, id: &VmId) -> Result<SnapshotId> {
         let id = id.clone();
         self.run(move |hw| {

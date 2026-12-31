@@ -4,6 +4,8 @@
 
 #[path = "../../ivm-vmm/tests/common/guest_elf.rs"]
 mod guest_elf;
+#[path = "common/hardware.rs"]
+mod hardware;
 #[path = "../../ivm-vmm/tests/common/mod.rs"]
 mod machines;
 #[path = "../../ivm-vmm/tests/common/os_host.rs"]
@@ -174,6 +176,7 @@ fn verdict(atom: &Sealed<ExperienceAtom>) -> (Verdict, &str) {
 
 #[test]
 fn an_agent_repairs_compiles_tests_and_is_accepted_by_others() {
+    hardware::require_hvf!();
     session(&boot(SOURCE, VISIBLE), |stage, mut guest, host, court| {
         let mut verdicts = Vec::new();
         let stop = loop {
@@ -246,6 +249,7 @@ fn an_agent_repairs_compiles_tests_and_is_accepted_by_others() {
 
 #[test]
 fn passing_the_same_number_of_different_visible_tests_is_insufficient() {
+    hardware::require_hvf!();
     // A correct executable would also pass the court's independent reruns.
     // Only the host log reveals that the worker used different inputs.
     let alternate = "two|2|0|3\\n\nno arguments||2|\n";
@@ -275,6 +279,7 @@ fn passing_the_same_number_of_different_visible_tests_is_insufficient() {
 
 #[test]
 fn an_agent_does_not_claim_what_it_cannot_do() {
+    hardware::require_hvf!();
     // No single change makes this right.
     let source = SOURCE.replace("total += i", "total += 7");
     session(&boot(&source, VISIBLE), |stage, mut guest, host, court| {
@@ -344,6 +349,7 @@ fn submitted(test: impl FnOnce(&mut Stage<'_>, Guest, &Host, &mut ProgramCourt, 
 
 #[test]
 fn what_the_kernel_has_not_seen_or_the_source_does_not_make_is_refused() {
+    hardware::require_hvf!();
     submitted(|stage, guest, host, court, right| {
         let log = log_of(&guest);
         let own = guest.machine.identity().clone();
@@ -449,6 +455,7 @@ fn what_the_kernel_has_not_seen_or_the_source_does_not_make_is_refused() {
 
 #[test]
 fn a_false_claim_does_not_hide_that_the_source_cannot_be_read() {
+    hardware::require_hvf!();
     submitted(|stage, guest, host, court, right| {
         let log = log_of(&guest);
         let mut boasting = Claims::decode(&host.store.get(&right.claims).unwrap()).unwrap();
@@ -487,6 +494,7 @@ fn a_false_claim_does_not_hide_that_the_source_cannot_be_read() {
 
 #[test]
 fn a_verdict_needs_the_verifier_and_the_current_epoch() {
+    hardware::require_hvf!();
     submitted(|stage, mut guest, host, court, right| {
         let ticket = right.ticket();
         let log = log_of(&guest);
@@ -547,6 +555,7 @@ fn a_verdict_needs_the_verifier_and_the_current_epoch() {
 
 #[test]
 fn the_examiner_tells_all_ends_of_a_program_apart() {
+    hardware::require_hvf!();
     session(&boot(SOURCE, VISIBLE), |stage, _guest, _host, court| {
         let mut stage = isolated::Stage {
             vm: stage.vm,

@@ -3,6 +3,8 @@
 
 #[macro_use]
 mod common;
+#[path = "common/hardware.rs"]
+mod hardware;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -54,6 +56,7 @@ fn faults(host: &mut Vcpu<'_>, program: &Program, new: &[u8]) -> Vec<Relation> {
 
 #[test]
 fn trials_tell_a_good_change_from_every_bad_one() {
+    hardware::require_hvf!();
     use Relation::*;
     on_hardware(
         || program(code::current()),
@@ -77,6 +80,7 @@ fn trials_tell_a_good_change_from_every_bad_one() {
 /// Two runs may read the same tick by chance, about one pair in seventy. None may go unnoticed.
 #[test]
 fn a_program_that_keeps_the_time_is_noticed_every_time() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::current()),
         |host, program| {
@@ -107,6 +111,7 @@ fn a_program_that_keeps_the_time_is_noticed_every_time() {
 
 #[test]
 fn an_exit_that_is_no_code_is_not_cut_down_to_one() {
+    hardware::require_hvf!();
     macro_rules! exits {
         ($with:literal) => {
             guest!($with, "mov x1, #0", "hvc #0xd07", "b .")
@@ -141,6 +146,7 @@ fn an_exit_that_is_no_code_is_not_cut_down_to_one() {
 
 #[test]
 fn a_patch_changes_only_the_code_that_it_was_made_for() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::current()),
         |_, program| {
@@ -171,6 +177,7 @@ fn a_patch_changes_only_the_code_that_it_was_made_for() {
 
 #[test]
 fn a_layout_that_is_not_in_the_machine_is_an_error() {
+    hardware::require_hvf!();
     let _guard = machines::exclusive();
     let mut program = program(code::current());
     assert_eq!(program.code().unwrap().bytes(), code::current());
@@ -184,6 +191,7 @@ fn a_layout_that_is_not_in_the_machine_is_an_error() {
 
 #[test]
 fn a_settled_result_stays_as_it_is() {
+    hardware::require_hvf!();
     /// Rounds each number down to a multiple of 16. `$again` is executed for each as well.
     macro_rules! round {
         ($again:literal) => {
@@ -224,6 +232,7 @@ fn a_settled_result_stays_as_it_is() {
 
 #[test]
 fn a_result_that_nobody_has_seen_is_not_settled_by_an_empty_input() {
+    hardware::require_hvf!();
     // Crashes without an input, and otherwise returns nothing.
     let code = guest!(
         "cbnz x1, 1f",
@@ -259,6 +268,7 @@ fn a_result_that_nobody_has_seen_is_not_settled_by_an_empty_input() {
 
 #[test]
 fn failures_of_the_past_are_executed_again_with_the_new_code() {
+    hardware::require_hvf!();
     let dir = tempfile::tempdir().unwrap();
     let archived = dir.path().join("archive");
     let head = std::cell::OnceCell::new();
@@ -297,6 +307,7 @@ fn archive_again(dir: &std::path::Path, head: Sha256Digest) -> ivm_oracle::Archi
 
 #[test]
 fn an_archive_that_does_not_show_the_failure_or_was_changed_says_nothing() {
+    hardware::require_hvf!();
     let dir = tempfile::tempdir().unwrap();
     let archived = dir.path().join("archive");
     let head = std::cell::OnceCell::new();
@@ -369,6 +380,7 @@ fn transfers(random: &mut dyn FnMut(u64) -> u64) -> Vec<u8> {
 
 #[test]
 fn random_operations_neither_make_nor_lose_anything() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::fixed()),
         |host, program| {
@@ -390,6 +402,7 @@ fn random_operations_neither_make_nor_lose_anything() {
 
 #[test]
 fn inputs_may_be_made_with_a_limit_of_zero() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::fixed()),
         |host, program| {
@@ -414,6 +427,7 @@ fn inputs_may_be_made_with_a_limit_of_zero() {
 
 #[test]
 fn a_machine_that_is_not_deterministic_is_noticed() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::restless()),
         |host, program| {
@@ -439,6 +453,7 @@ fn a_machine_that_is_not_deterministic_is_noticed() {
 
 #[test]
 fn a_machine_that_fails_the_same_way_each_time_is_not_said_to_have_changed() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::failing()),
         |host, program| {
@@ -472,6 +487,7 @@ fn a_machine_that_fails_the_same_way_each_time_is_not_said_to_have_changed() {
 
 #[test]
 fn the_rules_find_what_the_trials_have_seen() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::current()),
         |host, program| {
@@ -504,6 +520,7 @@ fn the_rules_find_what_the_trials_have_seen() {
 
 #[test]
 fn deleted_checkpoint_and_note_cannot_disappear_from_inventory() {
+    hardware::require_hvf!();
     let _guard = machines::exclusive();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("archive");
@@ -535,6 +552,7 @@ impl ivm_proto::Sealer for Tired {
 
 #[test]
 fn a_freeze_that_fails_leaves_the_archive_as_it_was() {
+    hardware::require_hvf!();
     let _guard = machines::exclusive();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("archive");
@@ -568,6 +586,7 @@ fn a_freeze_that_fails_leaves_the_archive_as_it_was() {
 
 #[test]
 fn matching_crashes_are_not_determinism() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::crashing()),
         |host, p| {
@@ -581,6 +600,7 @@ fn matching_crashes_are_not_determinism() {
 }
 #[test]
 fn state_digest_includes_pc() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::fixed()),
         |_, p| {
@@ -593,6 +613,7 @@ fn state_digest_includes_pc() {
 }
 #[test]
 fn loaded_ram_survives_source_truncation() {
+    hardware::require_hvf!();
     on_hardware(
         || program(code::fixed()),
         |host, p| {
@@ -636,6 +657,7 @@ fn loaded_ram_survives_source_truncation() {
 
 #[test]
 fn stale_signed_manifest_cannot_omit_a_regression() {
+    hardware::require_hvf!();
     let _guard = machines::exclusive();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("archive");
@@ -657,6 +679,7 @@ fn stale_signed_manifest_cannot_omit_a_regression() {
 
 #[test]
 fn complete_signed_archive_rollback_is_rejected() {
+    hardware::require_hvf!();
     let _guard = machines::exclusive();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("archive");

@@ -25,3 +25,6 @@ codegen-units = 4
 panic = "unwind"
 
 [workspace]
+
+[target.'cfg(windows)'.dependencies]
+ivm-windows-fs = { path = "../ivm-windows-fs" }

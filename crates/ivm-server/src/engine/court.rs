@@ -473,6 +473,36 @@ mod tests {
                 assert!(digests.insert(Sha256Digest::of(&spec)));
             }
         }
+
+        // An offline export has to read back each layout that can be signed.
+        let dir = tempfile::tempdir().unwrap();
+        let cas = crate::cas::Cas::open(dir.path().join("cas"), 1 << 20, vec![]).unwrap();
+        let check = |spec: &[u8]| crate::lifecycle::check_specification(&cas, spec);
+        for artifact in [None, Some("src")] {
+            for pins in [&[][..], &["tests"], &["build", "tests"]] {
+                policy.artifact_path = artifact.map(str::to_owned);
+                policy.workspace_pins = pins
+                    .iter()
+                    .map(|name| (name.to_string(), Sha256Digest::ZERO))
+                    .collect();
+                for (diff, minimum) in [(false, 0), (true, 0), (false, 1), (true, u32::MAX)] {
+                    policy.require_nonempty_workspace_diff = diff;
+                    policy.min_executed_tests = minimum;
+                    let spec = policy.specification(host, binary);
+                    let layout = format!("{artifact:?} {pins:?} {diff} {minimum}");
+                    assert!(check(&spec).is_ok(), "{layout}");
+                    assert!(check(&[&spec[..], &[0]].concat()).is_err(), "{layout}");
+                    assert!(check(&spec[..spec.len() - 1]).is_err(), "{layout}");
+                    if !diff && minimum == 0 {
+                        for (flag, tests) in [(0, 0), (2, 1)] {
+                            let trailer = Writer::new().u32(u32::MAX).u8(flag).u32(tests).finish();
+                            let invalid = [&spec[..], &trailer].concat();
+                            assert!(check(&invalid).is_err(), "{layout} {flag}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

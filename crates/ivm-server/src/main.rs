@@ -25,6 +25,12 @@ use serde_json::{Value, json};
 const USAGE: &str = "\
 usage:
   ivm --schema                        print all methods and types as JSON Schema
+  ivm export-workspace SOCKET VM DEST [--base SNAPSHOT] [--require PATH]... [--class-c RECEIPT KEYS | --unreviewed]
+                                      export a verified workspace into a new or empty directory
+  ivm quarantine-diff MANIFEST [CLASS_C_JSON TRUSTED_KEYS]
+                                      review a JSON change array before host handoff
+                                      [{\"path\":\"lib.rs\",\"after\":{\"file\":\"fn f() {}\"}}]
+                                      use host-provided binary reviewer keys for Class C
 
   ivm env-check [--json] [STATE_DIR] check macOS, signing, APFS, QoS and capacity for a Linux worker
                                       (default STATE_DIR is ., socket is STATE_DIR/ivm.sock)
@@ -115,22 +121,51 @@ fn operator_token(ledger: &str) -> Result<String> {
     fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
-fn call(socket: &str, method: &str, params: Value) -> Result<()> {
+fn request(socket: &str, method: &str, params: Value) -> Result<Value> {
     let mut client = Client::connect(socket)?;
     if method != "agent.register"
         && let Some((agent, token)) = agent()?
     {
         client.call("agent.register", json!({"agent":agent, "token":token}))?;
     }
-    print(&client.call(method, params)?)
+    Ok(client.call(method, params)?)
 }
 
-fn call_as_operator(socket: &str, ledger: &str, method: &str, mut params: Value) -> Result<()> {
+fn call(socket: &str, method: &str, params: Value) -> Result<()> {
+    print(&request(socket, method, params)?)
+}
+
+fn request_as_operator(
+    socket: &str,
+    ledger: &str,
+    method: &str,
+    mut params: Value,
+) -> Result<Value> {
     params
         .as_object_mut()
         .ok_or("params must be an object")?
         .insert("operator_token".into(), operator_token(ledger)?.into());
-    call(socket, method, params)
+    request(socket, method, params)
+}
+
+fn call_as_operator(socket: &str, ledger: &str, method: &str, params: Value) -> Result<()> {
+    print(&request_as_operator(socket, ledger, method, params)?)
+}
+
+/// Print a result. A refused export must not look like a success to a script, whichever
+/// command has asked for it.
+fn finish(method: &str, response: Value) -> Result<ExitCode> {
+    if method != "vm.export_workspace" {
+        print(&response)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report: rpc::ExportReport = serde_json::from_value(response)?;
+    print(&report)?;
+    Ok(match report {
+        rpc::ExportReport::Ok { .. } => ExitCode::SUCCESS,
+        rpc::ExportReport::MissingRequiredFiles { .. } => ExitCode::from(2),
+        rpc::ExportReport::QuarantineRejected { .. } => ExitCode::from(3),
+    })
 }
 
 /// The daemon and its clients can have different working directories.
@@ -138,9 +173,106 @@ fn absolute(path: &str) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 
+fn read_input(path: &str) -> Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let input = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !input.metadata()?.is_file() {
+        return Err("handoff input must be a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    input.take(MAX_REQUEST_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_REQUEST_BYTES {
+        return Err("handoff input exceeds the request limit".into());
+    }
+    Ok(bytes)
+}
+
+fn export_workspace(
+    socket: &str,
+    vm: &str,
+    dest: &str,
+    mut options: &[&str],
+) -> Result<ExitCode> {
+    let mut params = rpc::ExportWorkspaceParams {
+        vm: ivm_proto::VmId::new(vm)?,
+        dest: absolute(dest)?,
+        base: None,
+        require: Vec::new(),
+        unreviewed: false,
+        class_c: None,
+    };
+    while !options.is_empty() {
+        options = match options {
+            ["--base", id, rest @ ..] if params.base.is_none() => {
+                params.base = Some(ivm_proto::SnapshotId::new(*id)?);
+                rest
+            }
+            ["--require", path, rest @ ..] => {
+                params.require.push((*path).to_owned());
+                rest
+            }
+            ["--class-c", receipt, keys, rest @ ..] if params.class_c.is_none() => {
+                params.class_c = Some((read_input(receipt)?, read_input(keys)?));
+                rest
+            }
+            ["--unreviewed", rest @ ..] if !params.unreviewed => {
+                params.unreviewed = true;
+                rest
+            }
+            _ => return Err(USAGE.into()),
+        };
+    }
+    params.validate()?;
+    let method = "vm.export_workspace";
+    finish(method, request(socket, method, serde_json::to_value(params)?)?)
+}
+
+fn quarantine_diff(path: &str, approval: Option<(&str, &str)>) -> Result<ExitCode> {
+    use ivm_attest::PublicKeys;
+    use ivm_oracle::{ClassCReceipt, TestTamperGate};
+    use ivm_proto::IsolationTier;
+
+    let manifest = read_input(path)?;
+    let review = match approval {
+        Some((receipt, keys)) => {
+            let receipt: ClassCReceipt = serde_json::from_slice(&read_input(receipt)?)?;
+            let keys = PublicKeys::decode(&read_input(keys)?).ok_or("invalid reviewer keys")?;
+            Some((receipt, keys))
+        }
+        None => None,
+    };
+    let result = TestTamperGate::check_with_reserved(
+        &manifest,
+        &ivm_server::adapter::reserved_workspace_names(),
+        IsolationTier::LinuxHvVm,
+        review.as_ref().map(|(receipt, keys)| (receipt, keys)),
+    );
+    print(&json!({
+        "manifest_sha256": Sha256Digest::of(&manifest),
+        "class": result.unwrap_or_else(|class| class),
+        "accepted": result.is_ok(),
+    }))?;
+    Ok(if result.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 fn run(args: &[&str]) -> Result<ExitCode> {
     match *args {
         ["--schema"] => print(&rpc::schema())?,
+        ["export-workspace", socket, vm, dest, ref options @ ..] => {
+            return export_workspace(socket, vm, dest, options);
+        }
+        ["quarantine-diff", manifest] => return quarantine_diff(manifest, None),
+        ["quarantine-diff", manifest, receipt, keys] => {
+            return quarantine_diff(manifest, Some((receipt, keys)));
+        }
         ["env-check", ref options @ ..] => {
             let (json, path) = match options {
                 [] => (false, "."),
@@ -279,7 +411,9 @@ fn run(args: &[&str]) -> Result<ExitCode> {
         ["vmm-worker", kernel, heap, registry] => {
             ivm_lifecycle::worker::serve(kernel.as_ref(), heap.parse()?, registry.as_ref())?;
         }
-        ["call", socket, method, params] => call(socket, method, serde_json::from_str(params)?)?,
+        ["call", socket, method, params] => {
+            return finish(method, request(socket, method, serde_json::from_str(params)?)?);
+        }
         [
             "call",
             socket,
@@ -302,7 +436,8 @@ fn run(args: &[&str]) -> Result<ExitCode> {
         }
         ["handoff", socket, packet] => call(socket, "task.handoff", serde_json::from_str(packet)?)?,
         ["operator", socket, ledger, method, params] => {
-            call_as_operator(socket, ledger, method, serde_json::from_str(params)?)?;
+            let params = serde_json::from_str(params)?;
+            return finish(method, request_as_operator(socket, ledger, method, params)?);
         }
         ["status", socket] | ["status", "--json", socket] | ["status", socket, "--json"] => {
             call(socket, "status", json!({}))?
@@ -627,6 +762,9 @@ fn serve(
     image: Option<(&str, Option<&str>)>,
     config: Option<&str>,
 ) -> Result<ExitCode> {
+    if image.is_none() {
+        DirBackend::check_mode()?;
+    }
     let layout = Layout::beside(Path::new(ledger_path));
     let mut reverted: Option<UpgradeReport> = None;
     let lifeline = Lifeline::default();

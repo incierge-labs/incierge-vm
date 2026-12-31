@@ -1,0 +1,27 @@
+# Compile the actual contract modules without the Unix WAG file ledger.
+# Keep the audited workspace inputs and its sealed source digest unchanged.
+[workspace]
+
+[package]
+name = "ivm-proto"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[features]
+schema = ["dep:schemars"]
+
+[dependencies]
+getrandom = "0.4"
+schemars = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+sha2 = "0.11"
+thiserror = "2"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

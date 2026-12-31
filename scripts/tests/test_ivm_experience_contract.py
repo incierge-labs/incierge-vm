@@ -15,7 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
-CORE = "b930993d239a4cc492d6a1eeb2afe0732f0e7e2e3126ed5a0f68517042324cfb"
+CORE = "ce43b7a432e9879066c17d2c5abfa3e4ea8b50d2902da3c612401df8ea884517"
 
 
 def compact(obj):
@@ -36,7 +36,7 @@ class ExperienceContract(unittest.TestCase):
         for project in ("ivm-viewer", "ivm-experience"):
             subprocess.run(["cargo", "test", "--offline", "--locked", "--target-dir", target],
                            cwd=ROOT / "extensions" / project, check=True)
-        cls.cli = target / "debug/ivm-experience"
+        cls.cli = target / "debug" / ("ivm-experience.exe" if os.name == "nt" else "ivm-experience")
         cls.target = target
 
     def invoke(self, *args, data="", status=0):

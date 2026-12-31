@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tests that run guests on the real `Virtualization.framework`. The test binary
-//! must be signed with `entitlements.plist`, as `scripts/verify_gate.sh` does.
+//! Tests that run guests on the real `Virtualization.framework`. Each worker
+//! runs from a private copy signed with the repository's `entitlements.plist`.
 
 use std::ffi::{CStr, CString, c_void};
 use std::fs::{self, File};
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::mpsc;
-use std::sync::{Barrier, Mutex, MutexGuard, PoisonError};
+use std::sync::{Barrier, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -62,15 +62,11 @@ fn idle_guest() -> Vec<u8> {
 
 struct Fixture {
     dir: TempDir,
-    /// One test at a time, because one of them counts open descriptors.
-    _serial: MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        static LOCK: Mutex<()> = Mutex::new(());
         Self {
-            _serial: LOCK.lock().unwrap_or_else(PoisonError::into_inner),
             dir: tempfile::tempdir().unwrap(),
         }
     }
@@ -130,6 +126,22 @@ fn rejected(config: &VzConfig) -> String {
     }
 }
 
+fn run(command: &mut Command) {
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{command:?}: {output:?}");
+}
+
+fn sign(exe: &Path) {
+    let plist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../entitlements.plist");
+    run(Command::new("/usr/bin/codesign")
+        .args(["--sign", "-", "--force", "--entitlements"])
+        .arg(plist)
+        .arg(exe));
+    run(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(exe));
+}
+
 /// Keep descriptor allocation and process limits independent of the test runner.
 fn isolated(name: &str, limit_files: bool, test: impl FnOnce()) {
     const CHILD: &str = "IVM_VZ_ISOLATED_TEST";
@@ -138,7 +150,16 @@ fn isolated(name: &str, limit_files: bool, test: impl FnOnce()) {
         // Distinguish running the control from a filter matching no tests.
         std::process::exit(42);
     }
-    let exe = std::env::current_exe().unwrap();
+    // Serialize in the parent. A per-child mutex cannot limit concurrent VMs.
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _serial = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // Cargo can launch an unentitled binary from a shared target directory.
+    // Sign only a fresh inode, before exec and before lowering the fd limit.
+    let dir = TempDir::new().unwrap();
+    let exe = dir.path().join("vz");
+    fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    sign(&exe);
     let mut command = if limit_files {
         let mut shell = Command::new("/bin/sh");
         shell
@@ -214,8 +235,17 @@ impl Drop for RawMachine {
     }
 }
 
-#[test]
-fn guest_exchanges_bytes_with_the_host_over_the_wired_pipes() {
+// Keep the libtest name and the child's exact filter in sync.
+macro_rules! vz_test {
+    ($name:ident, $body:block) => {
+        #[test]
+        fn $name() {
+            isolated(stringify!($name), false, || $body);
+        }
+    };
+}
+
+vz_test!(guest_exchanges_bytes_with_the_host_over_the_wired_pipes, {
     let fixture = Fixture::new();
     let (machine, mut port) = VzMachine::new(&fixture.config(&echo_guest())).unwrap();
     machine.start().unwrap();
@@ -232,10 +262,9 @@ fn guest_exchanges_bytes_with_the_host_over_the_wired_pipes() {
     assert_eq!(machine.state(), VzState::Stopped);
     drop(machine);
     assert_eq!(read_rest(port), b"X ");
-}
+});
 
-#[test]
-fn guests_do_not_share_a_serial_port() {
+vz_test!(guests_do_not_share_a_serial_port, {
     let fixture = Fixture::new();
     let config = fixture.config(&echo_guest());
     let (a, mut a_port) = VzMachine::new(&config).unwrap();
@@ -250,10 +279,9 @@ fn guests_do_not_share_a_serial_port() {
     drop((a, b));
     let outputs = [a_port, b_port].map(read_rest);
     assert_eq!(outputs, [b"A ", b"B "]);
-}
+});
 
-#[test]
-fn paused_guest_makes_no_progress_until_resumed() {
+vz_test!(paused_guest_makes_no_progress_until_resumed, {
     let fixture = Fixture::new();
     let (machine, mut port) = VzMachine::new(&fixture.config(&echo_guest())).unwrap();
     machine.start().unwrap();
@@ -266,10 +294,9 @@ fn paused_guest_makes_no_progress_until_resumed() {
     assert_eq!(machine.wait(SHORT), None);
     machine.resume().unwrap();
     assert_eq!(machine.wait(LONG), Some(StopReason::Guest));
-}
+});
 
-#[test]
-fn host_stops_a_guest_that_never_exits() {
+vz_test!(host_stops_a_guest_that_never_exits, {
     let fixture = Fixture::new();
     let (machine, _port) = VzMachine::new(&fixture.config(&idle_guest())).unwrap();
     machine.start().unwrap();
@@ -278,10 +305,9 @@ fn host_stops_a_guest_that_never_exits() {
     machine.stop().unwrap();
     assert_eq!(machine.wait(LONG), Some(StopReason::Host));
     assert_eq!(machine.state(), VzState::Stopped);
-}
+});
 
-#[test]
-fn operations_invalid_in_the_current_state_are_errors() {
+vz_test!(operations_invalid_in_the_current_state_are_errors, {
     let fixture = Fixture::new();
     let (machine, _port) = VzMachine::new(&fixture.config(&idle_guest())).unwrap();
     let invalid = |result| matches!(result, Err(VzError::InvalidState(_)));
@@ -292,10 +318,9 @@ fn operations_invalid_in_the_current_state_are_errors() {
     assert!(invalid(machine.resume()));
     // None of that disturbed the machine.
     assert_eq!(machine.state(), VzState::Running);
-}
+});
 
-#[test]
-fn dropping_a_running_machine_closes_the_guest_ends_of_the_pipes() {
+vz_test!(dropping_a_running_machine_closes_the_guest_ends_of_the_pipes, {
     let fixture = Fixture::new();
     let (machine, mut port) = VzMachine::new(&fixture.config(&idle_guest())).unwrap();
     machine.start().unwrap();
@@ -311,10 +336,9 @@ fn dropping_a_running_machine_closes_the_guest_ends_of_the_pipes() {
     assert_eq!(rx.recv_timeout(LONG), Ok(0));
     let error = port.input.write_all(b"x").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BrokenPipe);
-}
+});
 
-#[test]
-fn validation_enforces_the_limits_of_the_framework() {
+vz_test!(validation_enforces_the_limits_of_the_framework, {
     let fixture = Fixture::new();
     assert!(vz::is_supported());
     let limits = vz::limits();
@@ -340,17 +364,13 @@ fn validation_enforces_the_limits_of_the_framework() {
     ] {
         rejected(&with(vcpus, memory));
     }
-}
+});
 
 #[test]
 fn writable_attachments_use_host_caching_and_full_synchronization() {
     let fixture = Fixture::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let check = fixture.dir.path().canonicalize().unwrap().join("check");
-    let run = |command: &mut Command| {
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{command:?}: {output:?}");
-    };
     run(Command::new("/usr/bin/xcrun")
         .current_dir(root.join("swift/vz-bridge"))
         .args([
@@ -365,17 +385,13 @@ fn writable_attachments_use_host_caching_and_full_synchronization() {
             "-o",
         ])
         .arg(&check));
-    run(Command::new("/usr/bin/codesign")
-        .args(["--sign", "-", "--force", "--entitlements"])
-        .arg(root.join("entitlements.plist"))
-        .arg(&check));
+    sign(&check);
     run(Command::new(&check)
         .arg(fixture.dir.path().join("disk"))
         .arg(fixture.file("kernel", &idle_guest())));
 }
 
-#[test]
-fn boot_files_and_disks_must_be_usable() {
+vz_test!(boot_files_and_disks_must_be_usable, {
     let fixture = Fixture::new();
     let valid = fixture.config(&idle_guest());
     let disk = |path: &Path| VzConfig {
@@ -410,19 +426,17 @@ fn boot_files_and_disks_must_be_usable() {
         initrd: Some(missing),
         ..valid.clone()
     });
-}
+});
 
-#[test]
-fn a_file_that_is_not_a_kernel_does_not_boot() {
+vz_test!(a_file_that_is_not_a_kernel_does_not_boot, {
     let fixture = Fixture::new();
     let (machine, _port) = VzMachine::new(&fixture.config(&[0; IMAGE_SIZE])).unwrap();
     assert!(matches!(machine.start(), Err(VzError::Framework(_))));
     assert_eq!(machine.state(), VzState::Error);
     assert!(matches!(machine.wait(LONG), Some(StopReason::Error(m)) if !m.is_empty()));
-}
+});
 
-#[test]
-fn swapped_pipe_ends_are_rejected() {
+vz_test!(swapped_pipe_ends_are_rejected, {
     let fixture = Fixture::new();
     let config = fixture.config(&idle_guest());
     let (reader, writer) = io::pipe().unwrap();
@@ -433,7 +447,7 @@ fn swapped_pipe_ends_are_rejected() {
     ] {
         assert!(matches!(result, Err(VzError::InvalidArgument(_))));
     }
-}
+});
 
 /// The copy of the first descriptor gets the lowest number that is unused.
 #[test]
@@ -471,8 +485,7 @@ fn a_descriptor_that_is_not_open_is_not_mistaken_for_a_copy() {
     );
 }
 
-#[test]
-fn a_wait_is_never_shorter_than_it_was_asked_to_be() {
+vz_test!(a_wait_is_never_shorter_than_it_was_asked_to_be, {
     let fixture = Fixture::new();
     let (machine, _port) = VzMachine::new(&fixture.config(&idle_guest())).unwrap();
     machine.start().unwrap();
@@ -491,10 +504,9 @@ fn a_wait_is_never_shorter_than_it_was_asked_to_be() {
             assert_eq!(thread.join().unwrap(), Some(StopReason::Host));
         }
     });
-}
+});
 
-#[test]
-fn a_waiter_learns_of_a_stop_even_if_the_machine_is_started_again_at_once() {
+vz_test!(a_waiter_learns_of_a_stop_even_if_the_machine_is_started_again_at_once, {
     let fixture = Fixture::new();
     let (machine, _port) = VzMachine::new(&fixture.config(&idle_guest())).unwrap();
     machine.start().unwrap();
@@ -511,7 +523,7 @@ fn a_waiter_learns_of_a_stop_even_if_the_machine_is_started_again_at_once() {
         // Control: the execution that has begun since has not ended.
         assert_eq!(machine.wait(Duration::ZERO), None);
     }
-}
+});
 
 #[test]
 fn a_wait_counts_time_before_registration_for_current_and_future_stops() {
@@ -704,8 +716,7 @@ fn a_delayed_waiter_keeps_the_first_stop_across_more_than_64_restarts() {
     );
 }
 
-#[test]
-fn machines_that_create_an_identity_together_have_the_same_one() {
+vz_test!(machines_that_create_an_identity_together_have_the_same_one, {
     let fixture = Fixture::new();
     let config = fixture.config(&idle_guest());
     let path = |name: String| fixture.dir.path().join(name);
@@ -738,10 +749,9 @@ fn machines_that_create_an_identity_together_have_the_same_one() {
     let left = fs::read_dir(fixture.dir.path()).unwrap();
     let names = left.map(|e| e.unwrap().file_name().into_string().unwrap());
     assert_eq!(names.filter(|name| name.starts_with('.')).count(), 0);
-}
+});
 
-#[test]
-fn a_machine_that_was_not_restored_is_still_stopped() {
+vz_test!(a_machine_that_was_not_restored_is_still_stopped, {
     let fixture = Fixture::new();
     let config = fixture.config(&idle_guest());
     let identity = fixture.dir.path().join("identity");
@@ -751,10 +761,9 @@ fn a_machine_that_was_not_restored_is_still_stopped() {
     let invalid = fixture.file("saved", b"nothing that was saved");
     machine.restore(&invalid).unwrap_err();
     assert_eq!(machine.wait(Duration::ZERO), Some(StopReason::Host));
-}
+});
 
-#[test]
-fn strings_with_interior_nul_are_rejected_not_truncated() {
+vz_test!(strings_with_interior_nul_are_rejected_not_truncated, {
     let fixture = Fixture::new();
     let config = VzConfig {
         command_line: "quiet\0init=/evil".into(),
@@ -764,10 +773,9 @@ fn strings_with_interior_nul_are_rejected_not_truncated() {
         VzMachine::new(&config),
         Err(VzError::InvalidArgument(_))
     ));
-}
+});
 
-#[test]
-fn neither_success_nor_failure_leaks_descriptors() {
+vz_test!(neither_success_nor_failure_leaks_descriptors, {
     let fixture = Fixture::new();
     let open_fds = || fs::read_dir("/dev/fd").unwrap().count();
     let valid = fixture.config(&idle_guest());
@@ -794,7 +802,7 @@ fn neither_success_nor_failure_leaks_descriptors() {
         round();
     }
     assert_eq!(open_fds(), before);
-}
+});
 
 #[test]
 fn failure_to_duplicate_the_output_releases_the_input_copy() {

@@ -9,14 +9,20 @@ publish.workspace = true
 
 [dependencies]
 getrandom.workspace = true
+ivm-attest = { path = "../ivm-attest" }
 ivm-devices = { path = "../ivm-devices" }
 ivm-guest-kernel = { path = "../ivm-guest-kernel" }
 ivm-guest-user = { path = "../ivm-guest-user" }
 ivm-proto = { path = "../ivm-proto" }
 ivm-vmm = { path = "../ivm-vmm" }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
+syn = { version = "2", features = ["full", "visit"] }
 thiserror.workspace = true
+toml = "1.1"
 
 [dev-dependencies]
-ivm-attest = { path = "../ivm-attest" }
+ivm-driver = { path = "../ivm-driver" }
 tempfile.workspace = true

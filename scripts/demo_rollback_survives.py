@@ -296,6 +296,8 @@ def main():
     print("ivm offered the first worker its own failure for reuse on the same inputs.")
     print("The duplicate task 'same-question' was canceled after that check.")
     print(f"Ledger    {ledger}\nOpen      {page}")
+    if sys.platform == "darwin" and sys.stdout.isatty():
+        sp.run(["/usr/bin/open", page], check=False)
 
 
 if __name__ == "__main__":

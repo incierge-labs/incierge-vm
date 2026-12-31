@@ -2,6 +2,8 @@
 //! D04/D05 through the guest driver, HVF, independent verifier and signed gate.
 #[macro_use]
 mod common;
+#[path = "common/hardware.rs"]
+mod hardware;
 
 use common::*;
 use ivm_oracle::court::Maker;
@@ -9,6 +11,7 @@ use ivm_proto::{AgentId, RefusalCode, Verdict, bus::Function};
 
 #[test]
 fn current_epoch_wins_once_and_survives_worker_destruction() {
+    hardware::require_hvf!();
     session(|stage, court, task, machine| {
         let mut old = Worker::new(machine, task);
         let change = patch(code::fixed());
@@ -140,6 +143,7 @@ fn current_epoch_wins_once_and_survives_worker_destruction() {
 
 #[test]
 fn fabricated_claim_and_reintroduced_race_are_signed_failures() {
+    hardware::require_hvf!();
     session(|stage, court, task, machine| {
         let mut worker = Worker::new(machine, task);
         for (new, reason) in [(code::fixed(), "never run"), (code::racy(), "lost-deposit")] {
@@ -166,6 +170,7 @@ fn fabricated_claim_and_reintroduced_race_are_signed_failures() {
 
 #[test]
 fn verifier_write_fault_and_timeout_hold_until_a_fresh_verifier_passes() {
+    hardware::require_hvf!();
     use ivm_devices::{gate::Judgment, verifier::ORACLE};
     use ivm_proto::Sha256Digest;
     use ivm_vmm::{Reg, Stop};
@@ -249,6 +254,7 @@ fn verifier_write_fault_and_timeout_hold_until_a_fresh_verifier_passes() {
 
 #[test]
 fn successful_echo_and_another_patch_do_not_prove_execution() {
+    hardware::require_hvf!();
     session(|stage, court, task, machine| {
         let mut worker = Worker::new(machine, task);
         assert_eq!(worker.exec(stage, &["echo", "tests", "pass"]).0, Some(0));
@@ -270,6 +276,7 @@ fn successful_echo_and_another_patch_do_not_prove_execution() {
 
 #[test]
 fn a_valid_tap_chain_with_a_different_trace_cannot_pass() {
+    hardware::require_hvf!();
     session(|stage, court, task, machine| {
         let mut worker = Worker::new(machine, task);
         let claims = test_claim(court, stage, &mut worker, code::fixed(), true);
@@ -310,6 +317,7 @@ fn a_valid_tap_chain_with_a_different_trace_cannot_pass() {
 
 #[test]
 fn missing_tap_evidence_holds_even_a_failing_regression() {
+    hardware::require_hvf!();
     session(|stage, court, task, machine| {
         let mut worker = Worker::new(machine, task);
         let claims = test_claim(court, stage, &mut worker, code::racy(), true);
@@ -338,6 +346,7 @@ fn missing_tap_evidence_holds_even_a_failing_regression() {
 
 #[test]
 fn guest_ipc_capacity_and_blob_destinations_are_enforced_on_hvf() {
+    hardware::require_hvf!();
     use ivm_devices::io::Ipc;
     use ivm_proto::{MediaType, bus::Device, wire::Writer};
     session(|stage, _, task, machine| {
@@ -403,6 +412,7 @@ fn guest_ipc_capacity_and_blob_destinations_are_enforced_on_hvf() {
 
 #[test]
 fn management_guest_rechecks_grants_and_redacts_split_tcp_on_hvf() {
+    hardware::require_hvf!();
     use ivm_devices::{
         Bus, MediaPolicy, Secret, VmRole,
         io::{Destination, Network},
@@ -517,6 +527,7 @@ fn management_guest_rechecks_grants_and_redacts_split_tcp_on_hvf() {
 
 #[test]
 fn a_past_failure_that_no_rule_is_about_is_still_a_failure() {
+    hardware::require_hvf!();
     use ivm_devices::verifier::{Demand, Layer, Oracle, Relation, Rule};
     let rule = |id, layer, demand| Rule {
         id,
@@ -559,6 +570,7 @@ fn a_past_failure_that_no_rule_is_about_is_still_a_failure() {
 
 #[test]
 fn a_witness_passes_on_how_long_its_handler_may_wait() {
+    hardware::require_hvf!();
     use ivm_oracle::claims::Witness;
     use ivm_vmm::{Handler, RunLimit};
     use std::time::Duration;
@@ -587,6 +599,7 @@ fn a_witness_passes_on_how_long_its_handler_may_wait() {
 
 #[test]
 fn guest_timer_advances_while_resolution_and_peer_wait_on_hvf() {
+    hardware::require_hvf!();
     use ivm_devices::{
         Bus, MediaPolicy, VmRole,
         io::{Destination, EndpointAddress, Network},

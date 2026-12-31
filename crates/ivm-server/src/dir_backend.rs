@@ -70,8 +70,23 @@ pub struct DirBackend {
 }
 
 impl DirBackend {
+    /// Also called before daemon startup so refusal precedes any state changes.
+    pub fn check_mode() -> io::Result<()> {
+        let tier = ivm_proto::IsolationTier::HostSeatbeltDevOnly;
+        if std::env::var_os("IVM_UNATTENDED").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && !tier.unattended_allowed()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "DirBackend is unavailable with IVM_UNATTENDED=1",
+            ));
+        }
+        Ok(())
+    }
+
     /// Use `root` for all VM state. It is created if missing and must be empty.
     pub fn new(root: impl AsRef<Path>, ledger: WagLedger) -> io::Result<Self> {
+        Self::check_mode()?;
         // Seatbelt matches resolved paths, which this returns.
         let root = state::claim(root.as_ref(), &["vms", "snapshots", "tmp"])?;
         Ok(Self {
@@ -211,6 +226,30 @@ impl SandboxBackend for DirBackend {
 
     fn workspace_root(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
         self.with_vm(vm, |_, path| Ok(path.to_path_buf()))
+    }
+
+    fn export_base(
+        &self,
+        vm: &VmId,
+        base: Option<&SnapshotId>,
+        dest: &Path,
+    ) -> Result<Option<PathBuf>, BackendError> {
+        state::check_export(&self.root, dest)?;
+        self.with_vm(vm, |_, _| {
+            base.map(|id| {
+                let expected = self.manifest(id)?;
+                let path = self.snapshot_path(id);
+                if Manifest::scan(&path)? != *expected {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("snapshot {id} was altered on disk"),
+                    )
+                    .into());
+                }
+                Ok(path)
+            })
+            .transpose()
+        })
     }
 
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {

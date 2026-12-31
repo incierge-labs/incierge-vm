@@ -1609,11 +1609,28 @@ fn change_word(change: FileChange) -> &'static str {
     }
 }
 
+// HTML parsers normalize CRLF and standalone CR before applying CSP. Also
+// handle builds from source archives or working trees with converted assets.
+fn inline_hash(text: &str) -> String {
+    if text.contains('\r') {
+        base64_sha256(&text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        base64_sha256(text)
+    }
+}
+
+#[test]
+fn inline_hash_matches_html_newline_processing() {
+    let expected = base64_sha256("a\nb\nc\n");
+    assert_eq!(inline_hash("a\r\nb\rc\n"), expected);
+    assert_ne!(inline_hash("a\r\nb\rd\n"), expected);
+}
+
 pub fn policy(live: bool) -> String {
     let connection = if live { "'self'" } else { "'none'" };
     format!(
         "default-src 'none'; style-src 'sha256-{}'; script-src 'sha256-{}'; connect-src {connection}; base-uri 'none'; form-action 'none'",
-        base64_sha256(STYLE),
-        base64_sha256(SCRIPT)
+        inline_hash(STYLE),
+        inline_hash(SCRIPT)
     )
 }

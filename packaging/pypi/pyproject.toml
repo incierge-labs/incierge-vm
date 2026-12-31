@@ -1,0 +1,19 @@
+[build-system]
+requires = []
+build-backend = "build_backend"
+backend-path = ["."]
+
+[project]
+name = "incierge-vm"
+version = "0.2.0"
+description = "Portable ivm ledger viewer, experience store and offline stage"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = []
+
+[project.scripts]
+incierge-vm = "ivm_tools:main"
+ivm-viewer = "ivm_tools:viewer"
+ivm-experience = "ivm_tools:experience"
+ivm-stage = "ivm_tools:stage"

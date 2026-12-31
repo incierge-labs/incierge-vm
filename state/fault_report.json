@@ -8,7 +8,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 100.309667,
+   "elapsed_ms": 100.29329200000001,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -19,7 +19,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.2515,
+   "elapsed_ms": 0.272875,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -30,7 +30,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.249292,
+   "elapsed_ms": 0.249917,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -41,7 +41,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.240834,
+   "elapsed_ms": 0.25225,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -52,7 +52,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 111.31349999999999,
+   "elapsed_ms": 111.18424999999999,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -63,7 +63,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 13.395291,
+   "elapsed_ms": 13.533625,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -74,7 +74,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 4.63475,
+   "elapsed_ms": 4.304542,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -85,7 +85,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 4.506541,
+   "elapsed_ms": 4.421375,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -96,7 +96,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 346.758625,
+   "elapsed_ms": 346.21425,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -107,7 +107,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 4.591542,
+   "elapsed_ms": 4.567959,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -118,7 +118,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 4.555167,
+   "elapsed_ms": 4.563041,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -129,7 +129,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 2000,
-   "elapsed_ms": 20.069917,
+   "elapsed_ms": 20.061875,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -140,7 +140,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 616.7592910000001,
+   "elapsed_ms": 604.674166,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -151,7 +151,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 664.126375,
+   "elapsed_ms": 654.325334,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -162,7 +162,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 3.861083,
+   "elapsed_ms": 3.00475,
    "controls": 2,
    "invariants": 2,
    "failures": []
@@ -173,7 +173,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 25.007375,
+   "elapsed_ms": 20.006791,
    "controls": 2,
    "invariants": 3,
    "failures": []
@@ -184,7 +184,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 12.893999999999998,
+   "elapsed_ms": 15.999625,
    "controls": 2,
    "invariants": 2,
    "failures": []
@@ -195,7 +195,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 11.157375,
+   "elapsed_ms": 8.3205,
    "controls": 2,
    "invariants": 1,
    "failures": []
@@ -206,7 +206,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 2.853542,
+   "elapsed_ms": 2.9489590000000003,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -217,7 +217,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 35.905459,
+   "elapsed_ms": 31.925666999999997,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -228,7 +228,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.164833,
+   "elapsed_ms": 0.19045800000000002,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -239,7 +239,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 4811.134125,
+   "elapsed_ms": 4715.13225,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -250,7 +250,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 418.939583,
+   "elapsed_ms": 759.337333,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -261,7 +261,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 10000,
-   "elapsed_ms": 13.525708,
+   "elapsed_ms": 16.33325,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -272,7 +272,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 949.0125409999999,
+   "elapsed_ms": 962.0941250000001,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -283,7 +283,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 782.8755,
+   "elapsed_ms": 803.868542,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -294,7 +294,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 970.931083,
+   "elapsed_ms": 971.6187090000001,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -305,7 +305,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 966.956083,
+   "elapsed_ms": 980.034084,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -316,7 +316,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 1506.257875,
+   "elapsed_ms": 1461.937417,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -327,7 +327,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 1600.968084,
+   "elapsed_ms": 1571.885958,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -338,7 +338,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 30000,
-   "elapsed_ms": 401.014292,
+   "elapsed_ms": 409.112667,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -349,7 +349,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 58.430667,
+   "elapsed_ms": 50.729499999999994,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -360,7 +360,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 61.56925,
+   "elapsed_ms": 63.289709,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -371,7 +371,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 51.472417,
+   "elapsed_ms": 62.527499999999996,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -382,7 +382,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 63.271333,
+   "elapsed_ms": 65.448958,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -393,7 +393,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 58.602000000000004,
+   "elapsed_ms": 60.849959000000005,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -404,7 +404,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 1551.016708,
+   "elapsed_ms": 1586.9377920000002,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -415,7 +415,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 844.047417,
+   "elapsed_ms": 904.051,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -426,7 +426,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 913.0125,
+   "elapsed_ms": 912.1315410000001,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -437,7 +437,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 1605.048875,
+   "elapsed_ms": 1694.077708,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -448,7 +448,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 5000,
-   "elapsed_ms": 425.02849999999995,
+   "elapsed_ms": 426.086,
    "controls": 2,
    "invariants": 1,
    "failures": []
@@ -459,7 +459,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 2415.659958,
+   "elapsed_ms": 2432.9266660000003,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -470,7 +470,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 387.044917,
+   "elapsed_ms": 395.938083,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -481,7 +481,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 5832.173959000001,
+   "elapsed_ms": 5805.411834,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -492,7 +492,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 1389.067708,
+   "elapsed_ms": 1440.055625,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -503,7 +503,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 20000,
-   "elapsed_ms": 193.015,
+   "elapsed_ms": 195.086541,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -514,7 +514,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 20000,
-   "elapsed_ms": 0.561666,
+   "elapsed_ms": 0.64925,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -525,7 +525,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 20000,
-   "elapsed_ms": 27.585042,
+   "elapsed_ms": 24.728333000000003,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -536,7 +536,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 1.9525409999999999,
+   "elapsed_ms": 1.9849160000000001,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -547,7 +547,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 1.0275,
+   "elapsed_ms": 0.972834,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -558,7 +558,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.49850000000000005,
+   "elapsed_ms": 0.590875,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -569,7 +569,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.30775,
+   "elapsed_ms": 0.32866599999999996,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -580,7 +580,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.218583,
+   "elapsed_ms": 0.165959,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -591,7 +591,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.005292000000000001,
+   "elapsed_ms": 0.0037500000000000003,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -602,7 +602,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 10000,
-   "elapsed_ms": 21.735792,
+   "elapsed_ms": 25.84375,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -613,7 +613,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 1309.375834,
+   "elapsed_ms": 1301.632125,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -624,7 +624,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.004333,
+   "elapsed_ms": 0.0028339999999999997,
    "controls": 2,
    "invariants": 2,
    "failures": []
@@ -635,7 +635,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.07037500000000001,
+   "elapsed_ms": 0.054833,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -646,7 +646,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 14.91775,
+   "elapsed_ms": 16.038833,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -657,7 +657,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 431.95937499999997,
+   "elapsed_ms": 432.983833,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -668,7 +668,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 434.961125,
+   "elapsed_ms": 432.95675,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -679,7 +679,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 423.014791,
+   "elapsed_ms": 424.915708,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -690,7 +690,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 411.969792,
+   "elapsed_ms": 427.076458,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -701,7 +701,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 442.245375,
+   "elapsed_ms": 422.06975,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -712,7 +712,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 423.95375,
+   "elapsed_ms": 430.994166,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -723,7 +723,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 413.978125,
+   "elapsed_ms": 430.068584,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -734,7 +734,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 431.20495800000003,
+   "elapsed_ms": 428.042458,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -745,7 +745,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 414.039417,
+   "elapsed_ms": 426.004792,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -756,7 +756,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 433.027417,
+   "elapsed_ms": 427.030458,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -767,7 +767,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 429.98087499999997,
+   "elapsed_ms": 418.990208,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -778,7 +778,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 416.003334,
+   "elapsed_ms": 425.004875,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -789,7 +789,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 20000,
-   "elapsed_ms": 56.563750000000006,
+   "elapsed_ms": 55.531917,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -800,7 +800,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 412.036958,
+   "elapsed_ms": 433.01887500000004,
    "controls": 1,
    "invariants": 6,
    "failures": []
@@ -811,7 +811,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 5000,
-   "elapsed_ms": 838.062375,
+   "elapsed_ms": 856.994917,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -822,7 +822,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 55.953708,
+   "elapsed_ms": 62.96775,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -833,7 +833,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 55.037458,
+   "elapsed_ms": 55.953666999999996,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -844,7 +844,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 53.985749999999996,
+   "elapsed_ms": 53.936167,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -855,7 +855,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 59.084917,
+   "elapsed_ms": 54.952833,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -866,7 +866,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.006333,
+   "elapsed_ms": 0.0050409999999999995,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -877,7 +877,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.0055,
+   "elapsed_ms": 0.0048330000000000005,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -888,7 +888,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.004834,
+   "elapsed_ms": 0.005875,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -899,7 +899,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.005332999999999999,
+   "elapsed_ms": 0.005125,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -910,7 +910,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 8.022792,
+   "elapsed_ms": 9.005083,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -921,7 +921,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 20.023415999999997,
+   "elapsed_ms": 22.988334,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -932,7 +932,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.007375,
+   "elapsed_ms": 0.005875,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -943,7 +943,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 560.051333,
+   "elapsed_ms": 570.9535420000001,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -954,7 +954,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 285.238,
+   "elapsed_ms": 277.459833,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -965,7 +965,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 19.061125,
+   "elapsed_ms": 19.972625,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -976,7 +976,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 20.04925,
+   "elapsed_ms": 22.028,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -987,7 +987,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 43.020792,
+   "elapsed_ms": 45.006541999999996,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -998,7 +998,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 41.943333,
+   "elapsed_ms": 40.009875,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1009,7 +1009,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 48.996208,
+   "elapsed_ms": 42.992209,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1020,7 +1020,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 21.868875,
+   "elapsed_ms": 21.9255,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1031,7 +1031,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 18.889291999999998,
+   "elapsed_ms": 22.861375,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1042,7 +1042,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 23.854208,
+   "elapsed_ms": 22.828958,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1053,7 +1053,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 70.938584,
+   "elapsed_ms": 71.982792,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1064,7 +1064,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 1170.296,
+   "elapsed_ms": 1155.854833,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1075,7 +1075,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 53.002291,
+   "elapsed_ms": 60.992042000000005,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1086,7 +1086,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.055917,
+   "elapsed_ms": 0.053458000000000006,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1097,7 +1097,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 10000,
-   "elapsed_ms": 26.616583,
+   "elapsed_ms": 28.336834000000003,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1108,7 +1108,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.063375,
+   "elapsed_ms": 0.066541,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1119,7 +1119,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.08662500000000001,
+   "elapsed_ms": 0.084208,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1130,7 +1130,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.075167,
+   "elapsed_ms": 0.07875,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1141,7 +1141,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.07966699999999999,
+   "elapsed_ms": 0.089834,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1152,7 +1152,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.098125,
+   "elapsed_ms": 0.094,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1163,7 +1163,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.11558299999999999,
+   "elapsed_ms": 0.108834,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1174,7 +1174,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.12208299999999998,
+   "elapsed_ms": 0.130958,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1185,7 +1185,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.142125,
+   "elapsed_ms": 0.13012500000000002,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1196,7 +1196,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.666458,
+   "elapsed_ms": 0.574458,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1207,7 +1207,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.414417,
+   "elapsed_ms": 0.480042,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1218,7 +1218,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.92625,
+   "elapsed_ms": 1.141208,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1229,7 +1229,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.957542,
+   "elapsed_ms": 0.974375,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1240,7 +1240,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 2000,
-   "elapsed_ms": 0.345041,
+   "elapsed_ms": 0.309292,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1251,7 +1251,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 20000,
-   "elapsed_ms": 372.487458,
+   "elapsed_ms": 294.190375,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1262,7 +1262,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 20000,
-   "elapsed_ms": 98.981,
+   "elapsed_ms": 100.00437500000001,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1273,7 +1273,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.061666000000000006,
+   "elapsed_ms": 0.040625,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1284,7 +1284,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.082,
+   "elapsed_ms": 0.062042,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1295,7 +1295,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 25.984541999999998,
+   "elapsed_ms": 20.954708,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1306,7 +1306,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 18.042625,
+   "elapsed_ms": 19.996333,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1317,7 +1317,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 18.989875,
+   "elapsed_ms": 19.01175,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1328,7 +1328,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 20.049125,
+   "elapsed_ms": 22.387917,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1339,7 +1339,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 2000,
-   "elapsed_ms": 99.043834,
+   "elapsed_ms": 94.057625,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1350,7 +1350,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.23033299999999998,
+   "elapsed_ms": 0.227875,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1361,7 +1361,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.632083,
+   "elapsed_ms": 0.77925,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1372,7 +1372,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.483541,
+   "elapsed_ms": 0.39858299999999997,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1383,7 +1383,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.694542,
+   "elapsed_ms": 0.690084,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1394,7 +1394,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 2000,
-   "elapsed_ms": 3.6589579999999997,
+   "elapsed_ms": 4.370584,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1405,7 +1405,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 0.024666,
+   "elapsed_ms": 0.02125,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1416,7 +1416,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 5000,
-   "elapsed_ms": 0.019458,
+   "elapsed_ms": 0.017499999999999998,
    "controls": 2,
    "invariants": 1,
    "failures": []
@@ -1427,7 +1427,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 391.927709,
+   "elapsed_ms": 418.888333,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1438,7 +1438,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 21.98575,
+   "elapsed_ms": 21.057375,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1449,7 +1449,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 1000,
-   "elapsed_ms": 20.066875000000003,
+   "elapsed_ms": 20.012124999999997,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1460,7 +1460,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 20000,
-   "elapsed_ms": 844.019167,
+   "elapsed_ms": 846.034375,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1471,7 +1471,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 20000,
-   "elapsed_ms": 449.995833,
+   "elapsed_ms": 482.009542,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1482,7 +1482,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 855.7122499999999,
+   "elapsed_ms": 857.816917,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1493,7 +1493,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 30000,
-   "elapsed_ms": 133.740583,
+   "elapsed_ms": 125.830416,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1504,7 +1504,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.21125000000000002,
+   "elapsed_ms": 0.19804100000000002,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1515,7 +1515,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.008709000000000001,
+   "elapsed_ms": 0.01175,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1526,7 +1526,7 @@
    "expected": "held",
    "observed": "held",
    "deadline_ms": 10000,
-   "elapsed_ms": 62.020708,
+   "elapsed_ms": 70.51525,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1537,7 +1537,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 402.963959,
+   "elapsed_ms": 428.937583,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1548,7 +1548,7 @@
    "expected": "recovered",
    "observed": "recovered",
    "deadline_ms": 30000,
-   "elapsed_ms": 478.964208,
+   "elapsed_ms": 471.000042,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1559,7 +1559,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 2000,
-   "elapsed_ms": 31.043834,
+   "elapsed_ms": 25.973833000000003,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1570,7 +1570,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 2000,
-   "elapsed_ms": 18.967667000000002,
+   "elapsed_ms": 20.930334,
    "controls": 1,
    "invariants": 3,
    "failures": []
@@ -1581,7 +1581,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 2000,
-   "elapsed_ms": 45.003667,
+   "elapsed_ms": 42.994499999999995,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1592,7 +1592,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 2000,
-   "elapsed_ms": 1.632041,
+   "elapsed_ms": 1.6464999999999999,
    "controls": 1,
    "invariants": 1,
    "failures": []
@@ -1603,7 +1603,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 2000,
-   "elapsed_ms": 75.019959,
+   "elapsed_ms": 74.023375,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1614,7 +1614,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.010458,
+   "elapsed_ms": 0.007666000000000001,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -1625,7 +1625,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.007458,
+   "elapsed_ms": 0.010958,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -1636,7 +1636,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.007958999999999999,
+   "elapsed_ms": 0.008416,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -1647,7 +1647,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 0.007584,
+   "elapsed_ms": 0.007583,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -1658,7 +1658,7 @@
    "expected": "refused",
    "observed": "refused",
    "deadline_ms": 5000,
-   "elapsed_ms": 1.3986669999999999,
+   "elapsed_ms": 1.440166,
    "controls": 1,
    "invariants": 2,
    "failures": []
@@ -1669,7 +1669,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 10.049542,
+   "elapsed_ms": 9.952292,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -1680,7 +1680,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 41.491708,
+   "elapsed_ms": 42.506375,
    "controls": 1,
    "invariants": 5,
    "failures": []
@@ -1691,7 +1691,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 19.210291,
+   "elapsed_ms": 19.35875,
    "controls": 1,
    "invariants": 4,
    "failures": []
@@ -1702,7 +1702,7 @@
    "expected": "stopped",
    "observed": "stopped",
    "deadline_ms": 10000,
-   "elapsed_ms": 133.846542,
+   "elapsed_ms": 121.21475,
    "controls": 1,
    "invariants": 5,
    "failures": []

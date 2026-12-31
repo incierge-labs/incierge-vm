@@ -506,8 +506,146 @@ fn host_metadata_is_installed_and_missing_protection_is_detected() -> Result<()>
     }
     std::fs::remove_file(&marker)?;
     assert!(!store_protection_present(root));
+    #[cfg(unix)]
     std::os::unix::fs::symlink(root.join("index.sqlite"), marker)?;
+    #[cfg(windows)]
+    std::fs::create_dir(marker)?;
     assert!(Store::open(root).is_err());
+    Ok(())
+}
+
+#[test]
+fn index_symlinks_cannot_create_or_modify_an_external_database() -> Result<()> {
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("store");
+    let index = root.join("index.sqlite");
+    let outside = dir.path().join("outside.sqlite");
+    let store = Store::open(&root)?;
+    assert!(store.append(&fields("one").seal()?)?);
+    fs::remove_file(&index)?;
+    symlink(&outside, &index)?;
+    assert!(Store::open(&root).is_err());
+    assert!(!outside.try_exists()?);
+
+    // Use a valid database so following the link would succeed and write schema.
+    rusqlite::Connection::open(&outside)?.execute_batch("CREATE TABLE sentinel(x);")?;
+    let before = fs::read(&outside)?;
+    assert!(Store::open(&root).is_err());
+    assert!(store.append(&fields("two").seal()?).is_err());
+    assert_eq!(fs::read(&outside)?, before);
+    fs::remove_file(&index)?;
+    assert_eq!(Store::open(&root)?.verify()?, 1);
+    Ok(())
+}
+
+#[test]
+fn hot_journal_restores_the_index_before_anchor_validation() -> Result<()> {
+    use std::fs;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let index = root.join("index.sqlite");
+    let journal = root.join("index.sqlite-journal");
+    let store = Store::open(root)?;
+    assert!(store.append(&fields("one").seal()?)?);
+
+    // Capture an actual uncommitted SQLite page spill, then restore the
+    // interrupted file pair after the writer has released its locks.
+    let db = rusqlite::Connection::open(&index)?;
+    db.execute_batch(
+        "PRAGMA cache_size=4;
+         BEGIN IMMEDIATE;
+         UPDATE anchor SET indexed_head_sha256='interrupted';
+         CREATE TABLE spill(data);
+         INSERT INTO spill VALUES(zeroblob(262144));",
+    )?;
+    let dirty = fs::read(&index)?;
+    let hot = fs::read(&journal)?;
+    let marker = b"interrupted";
+    assert!(dirty.windows(marker.len()).any(|s| s == marker));
+    assert!(!hot.is_empty());
+    db.execute_batch("ROLLBACK")?;
+    drop(db);
+    fs::write(&index, dirty)?;
+    fs::write(&journal, hot)?;
+
+    let recovered = Store::open(root)?;
+    assert_eq!(recovered.verify()?, 1);
+    #[cfg(windows)]
+    assert_eq!(fs::metadata(&journal)?.len(), 0);
+    assert!(recovered.append(&fields("two").seal()?)?);
+    assert_eq!(recovered.verify()?, 2);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_index_rejects_shared_files_and_pins_until_close() -> Result<()> {
+    use std::fs;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("store");
+    let alias = dir.path().join("alias.sqlite");
+    let store = Store::open(&root)?;
+    for name in ["index.sqlite", "index.sqlite-journal"] {
+        let path = root.join(name);
+        fs::hard_link(&path, &alias)?;
+        assert!(store.verify().is_err());
+        fs::remove_file(&alias)?;
+        assert_eq!(store.verify()?, 0);
+
+        // Exercise the actual Store connection, including the interval before
+        // SQLite opens the journal for a write.
+        store.read_snapshot(|_| {
+            assert!(fs::rename(&path, &alias).is_err());
+            Ok(())
+        })?;
+        fs::rename(&path, &alias)?;
+        fs::rename(&alias, &path)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_journal_links_are_rejected_before_recovery_or_append() -> Result<()> {
+    use std::fs;
+    use std::os::windows::fs::symlink_file;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("store");
+    let journal = root.join("index.sqlite-journal");
+    let outside = dir.path().join("outside");
+    let chain = root.join("atoms.chain.jsonl");
+    let store = Store::open(&root)?;
+    assert!(store.append(&fields("one").seal()?)?);
+    let before = fs::read(&chain)?;
+    let next = fields("two").seal()?;
+    assert_eq!(fs::metadata(&journal)?.len(), 0);
+    fs::remove_file(&journal)?;
+    symlink_file(&outside, &journal)?;
+    assert!(Store::open(&root).is_err());
+    assert!(!outside.try_exists()?);
+
+    for contents in ["", "preserve these bytes"] {
+        fs::write(&outside, contents)?;
+        assert!(Store::open(&root).is_err());
+        assert!(store.append(&next).is_err());
+        assert_eq!(fs::read(&outside)?, contents.as_bytes());
+        assert_eq!(fs::read(&chain)?, before);
+        assert!(journal.is_symlink());
+    }
+
+    fs::remove_file(&journal)?;
+    assert!(store.append(&next)?);
+    assert_eq!(fs::metadata(&journal)?.len(), 0);
+    assert_eq!(Store::open(&root)?.verify()?, 2);
     Ok(())
 }
 

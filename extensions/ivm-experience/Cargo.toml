@@ -21,3 +21,6 @@ toml = "1.1"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+ivm-windows-fs = { path = "../ivm-windows-fs" }

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Parcel shift</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(18px,5vw,54px);background:#142f31;color:#f4f8ed;font:16px/1.5 system-ui,sans-serif}
+main{max-width:770px;margin:auto}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small{font:bold 12px monospace;color:#aad3c2;letter-spacing:.1em}
+h1{font-size:clamp(28px,5vw,44px);letter-spacing:-.04em;margin:0}
+#state{background:#cdff93;color:#132b27;padding:6px 12px;border-radius:24px;font-weight:bold}
+#state.late{background:#ffb685}
+#grid{display:grid;grid-template-columns:repeat(20,1fr);gap:4px;margin:24px 0}
+i{height:clamp(8px,2vh,21px);background:#345354;border-radius:3px;transition:background .25s}
+.done{background:#baf595}.waiting{background:#ffb685}
+p{color:#c0d9d1;margin:6px 0 15px}
+strong{font-size:24px}
+label{display:block;margin-top:18px}
+input{width:100%;margin:6px 0;accent-color:#c1f9ae}
+output{font:bold 18px monospace}
+</style>
+<main>
+<small>DEPOT 04　/　MORNING ROUTE</small>
+<header><h1>Parcel shift</h1><span id="state" role="status"></span></header>
+<p>Each courier can deliver 18 parcels before noon.</p>
+<div id="grid" aria-hidden="true"></div>
+<div class="row"><span><strong id="served"></strong> delivered</span><span><strong id="left"></strong> waiting</span></div>
+<label><span class="row">Couriers <output id="team"></output></span><input type="range" id="couriers" min="0" max="12" value="6"></label>
+<label><span class="row">Parcels <output id="volume"></output></span><input type="range" id="parcels" min="1" max="180" value="120"></label>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const cells = Array.from({length:180}, () => byId("grid").appendChild(document.createElement("i")));
+function update() {
+  const team = byId("couriers").valueAsNumber, parcels = byId("parcels").valueAsNumber;
+  const delivered = Math.min(team * 18, parcels);
+  byId("team").value = team;
+  byId("volume").value = parcels;
+  byId("state").textContent = delivered < parcels ? "Backlog" : "On time";
+  byId("state").classList.toggle("late",delivered < parcels);
+  byId("served").textContent = delivered;
+  byId("left").textContent = parcels - delivered;
+  cells.forEach((cell,i) => cell.className = i < delivered ? "done" : i < parcels ? "waiting" : "");
+}
+document.addEventListener("input",update);
+update();
+</script></html>

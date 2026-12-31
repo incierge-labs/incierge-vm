@@ -8,6 +8,35 @@ use crate::checkpoint::ChildVm;
 use crate::error::{Error, Result};
 use crate::vcpu::{Handler, Stop, Vcpu};
 
+/// GICv2 has eight CPU bits in each private interrupt's target mask.
+pub const MAX_VCPUS: usize = 8;
+
+/// One ARM cluster. Only MPIDR Aff0 varies, with CPU 0 as the boot CPU.
+/// This describes the CPUs in one guest, independent of the number of siblings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VcpuTopology(u32);
+
+impl VcpuTopology {
+    pub const SINGLE: Self = Self(1);
+
+    pub fn new(vcpus: usize) -> Result<Self> {
+        if !(1..=MAX_VCPUS).contains(&vcpus) {
+            return Err(Error::InvalidLinux("expected 1 to 8 vCPUs"));
+        }
+        Ok(Self(vcpus as u32))
+    }
+
+    /// MPIDR affinity fields only. The register's RES1 bit is absent from FDT reg.
+    pub fn affinities(self) -> std::ops::Range<u32> {
+        0..self.0
+    }
+
+    /// Bits 15:8 of the GICv2 PPI flags select the CPUs with a local timer.
+    pub(crate) fn timer_cpu_mask(self) -> u32 {
+        ((1 << self.0) - 1) << 8
+    }
+}
+
 /// A machine and its host side.
 pub struct Sibling<'a> {
     pub machine: &'a mut ChildVm,

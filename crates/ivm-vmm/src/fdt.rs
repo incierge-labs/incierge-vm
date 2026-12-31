@@ -3,6 +3,8 @@
 //!
 //! The format is version 17 of the Devicetree Specification.
 
+use crate::schedule::VcpuTopology;
+
 const MAGIC: u32 = 0xd00d_feed;
 const VERSION: u32 = 17;
 /// Of the oldest version that readers of this one can use.
@@ -60,6 +62,29 @@ impl Fdt {
         tree.extend(fdt.structure);
         tree.extend(fdt.strings);
         tree
+    }
+
+    /// Add the ARM CPU and PSCI nodes at the root. The original one-CPU
+    /// binding has no secondary bring-up method and must stay byte-identical.
+    pub fn arm_cpus(&mut self, topology: VcpuTopology) {
+        self.node("cpus", |cpus| {
+            cpus.words("#address-cells", &[1]);
+            cpus.words("#size-cells", &[0]);
+            for affinity in topology.affinities() {
+                cpus.node(&format!("cpu@{affinity:x}"), |cpu| {
+                    cpu.texts("device_type", &["cpu"]);
+                    cpu.texts("compatible", &["arm,armv8"]);
+                    cpu.words("reg", &[affinity]);
+                    if topology != VcpuTopology::SINGLE {
+                        cpu.texts("enable-method", &["psci"]);
+                    }
+                });
+            }
+        });
+        self.node("psci", |psci| {
+            psci.texts("compatible", &["arm,psci-1.0", "arm,psci-0.2"]);
+            psci.texts("method", &["hvc"]);
+        });
     }
 
     /// Add a node, whose properties have to come before its own nodes.
@@ -147,7 +172,7 @@ impl Fdt {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn word(bytes: &[u8], at: usize) -> usize {
@@ -160,9 +185,12 @@ mod tests {
     }
 
     /// A reader that only shares the constants with the writer.
-    fn read(tree: &[u8]) -> Vec<String> {
+    pub(crate) fn read(tree: &[u8]) -> Vec<String> {
         assert_eq!(word(tree, 0), MAGIC as usize);
         assert_eq!(word(tree, 4), tree.len());
+        assert_eq!(word(tree, 20), 17);
+        assert_eq!(word(tree, 24), 16);
+        assert_eq!(word(tree, 28), 0, "boot CPU must be cpu@0");
         let strings = &tree[word(tree, 12)..];
         assert_eq!(strings.len(), word(tree, 32));
         assert!(tree[word(tree, 16)..][..16].iter().all(|&b| b == 0));
@@ -191,6 +219,72 @@ mod tests {
                     return lines;
                 }
                 _ => panic!("token {token} at {at}"),
+            }
+        }
+    }
+
+    #[test]
+    fn single_cpu_binding_is_byte_identical() {
+        let legacy = Fdt::build(|root| {
+            root.node("cpus", |cpus| {
+                cpus.words("#address-cells", &[1]);
+                cpus.words("#size-cells", &[0]);
+                cpus.node("cpu@0", |cpu| {
+                    cpu.texts("device_type", &["cpu"]);
+                    cpu.texts("compatible", &["arm,armv8"]);
+                    cpu.words("reg", &[0]);
+                });
+            });
+            root.node("psci", |psci| {
+                psci.texts("compatible", &["arm,psci-1.0", "arm,psci-0.2"]);
+                psci.texts("method", &["hvc"]);
+            });
+        });
+        let topology = VcpuTopology::new(1).unwrap();
+        assert_eq!(Fdt::build(|root| root.arm_cpus(topology)), legacy);
+    }
+
+    #[test]
+    fn every_cpu_has_its_own_affinity_and_psci_method() {
+        for count in 2..=8 {
+            let topology = VcpuTopology::new(count).unwrap();
+            let tree = Fdt::build(|root| root.arm_cpus(topology));
+            let lines = read(&tree);
+            let mut expected = vec![
+                "/".to_owned(),
+                "/cpus/".to_owned(),
+                "#address-cells=[0, 0, 0, 1]".to_owned(),
+                "#size-cells=[0, 0, 0, 0]".to_owned(),
+            ];
+            for id in 0..count {
+                expected.extend([
+                    format!("/cpus/cpu@{id:x}/"),
+                    format!("device_type={:?}", b"cpu\0"),
+                    format!("compatible={:?}", b"arm,armv8\0"),
+                    format!("reg=[0, 0, 0, {id}]"),
+                    format!("enable-method={:?}", b"psci\0"),
+                ]);
+            }
+            expected.extend([
+                "/psci/".to_owned(),
+                format!("compatible={:?}", b"arm,psci-1.0\0arm,psci-0.2\0"),
+                format!("method={:?}", b"hvc\0"),
+            ]);
+            assert_eq!(lines, expected);
+        }
+    }
+
+    #[test]
+    fn cpu_count_and_private_interrupt_targets_agree() {
+        for count in [0, 9, usize::MAX] {
+            assert!(VcpuTopology::new(count).is_err());
+        }
+        for count in 1..=8 {
+            let topology = VcpuTopology::new(count).unwrap();
+            let mask = topology.timer_cpu_mask();
+            assert_eq!(mask & !0xff00, 0);
+            for cpu in 0..8 {
+                assert_eq!(mask & (1 << (8 + cpu)) != 0, cpu < count);
             }
         }
     }

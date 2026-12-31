@@ -10,7 +10,7 @@
 //!
 //! Each error has `data` with a `refusal`, which is an [`ActionableRefusal`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ivm_lifecycle::spec::JobSpec;
@@ -96,6 +96,70 @@ pub struct ForkParams {
     #[serde(default)]
     pub child: Option<VmId>,
     pub grant_jti: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportWorkspaceParams {
+    pub vm: VmId,
+    pub dest: PathBuf,
+    #[serde(default)]
+    pub base: Option<SnapshotId>,
+    #[serde(default)]
+    pub require: Vec<String>,
+    #[serde(default)]
+    pub unreviewed: bool,
+    /// JSON receipt and binary reviewer keys, read on the client.
+    #[serde(default)]
+    pub class_c: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl ExportWorkspaceParams {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.unreviewed && self.class_c.is_some() {
+            return Err("--unreviewed and --class-c are mutually exclusive");
+        }
+        for path in &self.require {
+            if path.contains(['\\', '\0', ':'])
+                || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            {
+                return Err("--require expects a clean relative file path");
+            }
+        }
+        if !self.dest.is_absolute() || self.dest.file_name().is_none() {
+            return Err("expected an absolute destination with a directory name");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExportedFile {
+    pub bytes: u64,
+    pub sha256: Sha256Digest,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ExportReport {
+    Ok {
+        accepted: bool,
+        quarantine_reviewed: bool,
+        transport_verified: bool,
+        file_count: usize,
+        tree_sha256: Sha256Digest,
+        files: BTreeMap<String, ExportedFile>,
+    },
+    MissingRequiredFiles {
+        accepted: bool,
+        transport_verified: bool,
+        missing_required: Vec<String>,
+    },
+    QuarantineRejected {
+        accepted: bool,
+        transport_verified: bool,
+        class: String,
+    },
 }
 
 /// The grant scope that edits take unless the request names another.
@@ -593,6 +657,10 @@ pub const METHODS: &[Method] = &[
     ),
     method::<TapReadParams, Vec<TapEvent>>("vm.tap_read", "Read what the host has seen a VM do."),
     method::<DiffParams, Vec<DiffEntry>>("vm.diff", "Compare a VM with a snapshot."),
+    method::<ExportWorkspaceParams, ExportReport>(
+        "vm.export_workspace",
+        "Review and atomically export a live VM's regular files to a host directory.",
+    ),
     method::<RollbackParams, Empty>("vm.rollback", "Put a VM back to a snapshot."),
     method::<VmParams, Empty>("vm.destroy", "Destroy a VM."),
     method::<VmParams, VmStatus>("vm.status", "Read an own VM, and its execution."),

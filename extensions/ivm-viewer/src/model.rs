@@ -350,7 +350,10 @@ pub fn changes(
 
 impl Model {
     pub fn read(store: &Store) -> Self {
-        let spine = Spine::read(store);
+        Self::from_spine(store, &Spine::read(store))
+    }
+
+    pub(crate) fn from_spine(store: &Store, spine: &Spine) -> Self {
         let budget = Budget::read(store);
         let mut model = Self {
             ledger: store.ledger.display().to_string(),

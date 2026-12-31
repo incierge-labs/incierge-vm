@@ -155,6 +155,12 @@ impl SnapshotStore {
         Ok(manifest)
     }
 
+    /// Read-only access for host review while the caller holds the snapshot live.
+    pub fn verified_tree(&self, id: &SnapshotId) -> Result<PathBuf, BackendError> {
+        self.verify(id)?;
+        Ok(self.tree(id))
+    }
+
     fn tree(&self, id: &SnapshotId) -> PathBuf {
         self.snapshots.join(id.as_str()).join("tree")
     }

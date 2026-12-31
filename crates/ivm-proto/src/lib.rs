@@ -24,6 +24,7 @@ pub mod experience;
 pub mod group;
 pub mod identity;
 pub mod intent;
+pub mod isolation;
 pub mod ledger;
 pub mod refusal;
 pub mod tap;
@@ -39,6 +40,7 @@ pub use identity::{BranchAuthority, BranchIdentity, Epoch, ExecutionIdentity, Pe
 pub use intent::{
     EffectClass, EffectReport, IntentFrame, IntentOp, IntentOutcome, InvalidFrame, Verdict,
 };
+pub use isolation::{IsolationTier, SharedMountPolicy};
 pub use ledger::{GrantStatus, LedgerHead, SettlementReceipt, WagLedger};
 pub use refusal::{ActionableRefusal, NextAction, RefusalCode};
 pub use tap::{BrokenTapChain, TapChain, link_tap_event, verify_tap_events};

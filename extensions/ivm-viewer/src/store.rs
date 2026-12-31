@@ -72,6 +72,9 @@ pub(crate) fn regular(path: &Path) -> std::io::Result<File> {
         #[cfg(target_os = "linux")]
         options.custom_flags(O_NOFOLLOW | 0x800); // O_NONBLOCK
     }
+    #[cfg(windows)]
+    let file = ivm_windows_fs::open(&mut options, path)?;
+    #[cfg(not(windows))]
     let file = options.open(path)?;
     #[cfg(unix)]
     {

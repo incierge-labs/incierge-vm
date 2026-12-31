@@ -647,6 +647,7 @@ mod tests {
                 task: id.clone(),
                 agent: me.agent.clone(),
                 state: VmState::Creating,
+                initial_snapshot: None,
                 execution: None,
                 epoch: epoch_of.map(|is_current| match is_current {
                     true => current.epoch,

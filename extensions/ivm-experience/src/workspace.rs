@@ -5,8 +5,11 @@
 use crate::Result;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, Metadata, Permissions};
+use std::fs::{self, File};
+#[cfg(unix)]
+use std::fs::{Metadata, Permissions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 use tempfile::NamedTempFile;
@@ -97,6 +100,7 @@ impl WorkspacePreflight {
                 let entry = entry?;
                 let path = entry.path();
                 let relative = path.strip_prefix(root)?;
+                let display = || relative.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
                 let meta = fs::symlink_metadata(&path)?;
                 if meta.is_dir() {
                     if matches!(
@@ -106,7 +110,7 @@ impl WorkspacePreflight {
                     {
                         report.issues.push(format!(
                             "archive or exclude {} before sync",
-                            relative.display()
+                            display()
                         ));
                     }
                     pending.push(path);
@@ -119,7 +123,7 @@ impl WorkspacePreflight {
                 } else {
                     report
                         .issues
-                        .push(format!("exclude non-regular entry {}", relative.display()));
+                        .push(format!("exclude non-regular entry {}", display()));
                 }
             }
         }
@@ -325,7 +329,13 @@ pub fn reject_empty_or_unchanged_submission(
     Ok(())
 }
 
-fn open_regular(path: &Path) -> Result<File> {
+#[cfg(windows)]
+pub(crate) fn open_regular(path: &Path) -> Result<File> {
+    Ok(ivm_windows_fs::open(File::options().read(true), path)?)
+}
+
+#[cfg(unix)]
+pub(crate) fn open_regular(path: &Path) -> Result<File> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file() {
         return Err("expected a regular file, refusing links and special files".into());
@@ -340,6 +350,7 @@ fn open_regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+#[cfg(unix)]
 fn same_file(before: &Metadata, after: &Metadata) -> bool {
     after.is_file() && before.dev() == after.dev() && before.ino() == after.ino()
 }
@@ -400,6 +411,7 @@ impl PatchApplier {
         let mut original = open_regular(file)?;
         original.lock()?;
         let metadata = original.metadata()?;
+        #[cfg(unix)]
         if metadata.nlink() != 1 {
             return Err("refusing to patch a hard-linked file".into());
         }
@@ -410,15 +422,36 @@ impl PatchApplier {
 
         let mut temp = NamedTempFile::new_in(parent)?;
         temp.write_all(candidate.as_bytes())?;
+        #[cfg(unix)]
         temp.as_file()
             .set_permissions(Permissions::from_mode(metadata.mode() & 0o777))?;
+        #[cfg(windows)]
+        temp.as_file().set_permissions(metadata.permissions())?;
         temp.as_file().sync_all()?;
+        #[cfg(unix)]
         let current = fs::symlink_metadata(file)?;
+        #[cfg(unix)]
         if !same_file(&metadata, &current) || current.nlink() != 1 || read_regular(file)? != before
         {
             return Err("file changed while preparing the edit; reread and retry".into());
         }
+        #[cfg(windows)]
+        {
+            // LockFileEx blocks reads through other handles. Check identity
+            // through the path and re-read through the locked handle.
+            use std::io::Seek;
+            let current = open_regular(file)?;
+            let mut contents = String::new();
+            original.rewind()?;
+            original.read_to_string(&mut contents)?;
+            if ivm_windows_fs::identity(&original)? != ivm_windows_fs::identity(&current)?
+                || contents != before
+            {
+                return Err("file changed while preparing the edit; reread and retry".into());
+            }
+        }
         temp.persist(file)?;
+        #[cfg(unix)]
         File::open(parent)?.sync_all()?;
         Ok(())
     }
@@ -427,6 +460,7 @@ impl PatchApplier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
@@ -548,8 +582,12 @@ mod tests {
         let dir = tempdir()?;
         let file = dir.path().join("code");
         fs::write(&file, "aaa\r\nTODO\r\nlast")?;
+        #[cfg(unix)]
         fs::set_permissions(&file, Permissions::from_mode(0o751))?;
+        #[cfg(unix)]
         let original = File::open(&file)?;
+        #[cfg(windows)]
+        let original_id = ivm_windows_fs::identity(&File::open(&file)?)?;
         for edits in [
             vec![hunk("TODO", "ok"), hunk("aa", "ambiguous")],
             vec![hunk("", "no context")],
@@ -564,10 +602,14 @@ mod tests {
         assert!(PatchApplier::replace_lines(&file, 1, 3, " ").is_err());
         assert_eq!(fs::read_to_string(&file)?, "aaa\r\nTODO\r\nlast");
         PatchApplier::apply_hunks(&file, &[hunk("aaa", "λ"), hunk("TODO", "ok")])?;
+        #[cfg(windows)]
+        assert_ne!(ivm_windows_fs::identity(&File::open(&file)?)?, original_id);
+        #[cfg(unix)]
         assert!(!same_file(&original.metadata()?, &fs::metadata(&file)?));
         assert_eq!(fs::read_to_string(&file)?, "λ\r\nok\r\nlast");
         PatchApplier::replace_lines(&file, 2, 2, "done")?;
         assert_eq!(fs::read_to_string(&file)?, "λ\r\ndone\r\nlast");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&file)?.mode() & 0o777, 0o751);
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
@@ -580,16 +622,26 @@ mod tests {
         fs::write(&file, "before")?;
         assert!(
             PatchApplier::edit(&file, |_| {
+                #[cfg(unix)]
                 fs::write(&file, "intervening change")?;
+                #[cfg(windows)]
+                {
+                    fs::rename(&file, dir.path().join("original"))?;
+                    fs::write(&file, "intervening change")?;
+                    fs::remove_file(dir.path().join("original"))?;
+                }
                 Ok("after".into())
             })
             .is_err()
         );
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         let link = dir.path().join("link");
-        symlink(&file, &link)?;
-        assert!(PatchApplier::replace_lines(&link, 1, 1, "after").is_err());
-        fs::remove_file(&link)?;
+        #[cfg(unix)]
+        {
+            symlink(&file, &link)?;
+            assert!(PatchApplier::replace_lines(&link, 1, 1, "after").is_err());
+            fs::remove_file(&link)?;
+        }
         fs::hard_link(&file, &link)?;
         assert!(PatchApplier::replace_lines(&file, 1, 1, "after").is_err());
         assert!(PatchApplier::replace_lines(dir.path(), 1, 1, "after").is_err());

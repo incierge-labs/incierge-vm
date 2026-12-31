@@ -5,10 +5,11 @@
 use crate::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -129,6 +130,11 @@ enum IndexMode {
     Replay,
 }
 
+fn timestamp(m: &fs::Metadata) -> Result<(i64, i64)> {
+    let time = m.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+    Ok((time.as_secs().try_into()?, time.subsec_nanos().into()))
+}
+
 impl Anchor {
     fn load(db: &Connection) -> Result<Self> {
         Ok(db.query_row("SELECT * FROM anchor", [], |r| {
@@ -146,9 +152,10 @@ impl Anchor {
         if m.len() != self.bytes {
             return Err("LedgerCorrupt: chain length changed".into());
         }
+        let (seconds, nanos) = timestamp(&m)?;
         db.execute(
             "UPDATE anchor SET indexed_seq=?,indexed_head_sha256=?,bytes=?,mtime=?,nanos=?",
-            params![self.seq, self.head, self.bytes, m.mtime(), m.mtime_nsec()],
+            params![self.seq, self.head, self.bytes, seconds, nanos],
         )?;
         Ok(())
     }
@@ -457,7 +464,15 @@ fn read_record(file: &File, db: &Connection, seq: u64) -> Result<Record> {
         return Err("LedgerCorrupt: record bounds".into());
     }
     let mut buf = vec![0; usize::try_from(len)?];
+    #[cfg(unix)]
     file.read_exact_at(&mut buf, off)?;
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        let mut reader = file;
+        reader.seek(SeekFrom::Start(off))?;
+        reader.read_exact(&mut buf)?;
+    }
     // This byte range was already committed. Even a missing delimiter
     // is corruption here, never a recoverable suffix.
     let r = Record::decode(&buf).map_err(|_| "LedgerCorrupt: damaged indexed record")?;
@@ -579,13 +594,14 @@ pub struct Selection {
 }
 
 pub(crate) struct Session<'a> {
-    file: File,
+    // Keep the chain lock in Store::locked until SQLite and its guards close.
+    file: &'a mut File,
     pub(crate) db: &'a Connection,
     pub(crate) anchor: Anchor,
 }
 impl Session<'_> {
     pub(crate) fn record(&self, seq: u64) -> Result<Row> {
-        Ok(read_record(&self.file, self.db, seq)?.row)
+        Ok(read_record(self.file, self.db, seq)?.row)
     }
 
     pub(crate) fn write(&mut self, rows: impl IntoIterator<Item = Row>) -> Result<usize> {
@@ -692,9 +708,15 @@ impl Session<'_> {
             }
         }
         if count > 0 {
+            #[cfg(windows)]
+            self.file.seek(SeekFrom::End(0))?;
             self.file.write_all(&bytes)?;
+            // Fix the last-write time before recording the index anchor. NTFS
+            // may otherwise defer the timestamp update until handle close.
+            #[cfg(windows)]
+            self.file.set_modified(std::time::SystemTime::now())?;
             self.file.sync_all()?;
-            self.anchor.save(&tx, &self.file)?;
+            self.anchor.save(&tx, self.file)?;
         }
         tx.commit()?;
         Ok(count)
@@ -706,7 +728,7 @@ impl Session<'_> {
         self.candidate_for(seq, lane, None)
     }
     fn candidate_for(&self, seq: u64, lane: &str, caller: Option<&Caller>) -> Result<Candidate> {
-        let Row::Atom(a) = read_record(&self.file, self.db, seq)?.row else {
+        let Row::Atom(a) = read_record(self.file, self.db, seq)?.row else {
             return Err("LedgerCorrupt: expected atom".into());
         };
         if a.project_lane != lane {
@@ -719,7 +741,7 @@ impl Session<'_> {
             .query_row([&a.atom_id], |r| r.get(0))
             .optional()?;
         if let Some(n) = link {
-            let Row::ResolutionLinkRow(l) = read_record(&self.file, self.db, n)?.row else {
+            let Row::ResolutionLinkRow(l) = read_record(self.file, self.db, n)?.row else {
                 return Err("LedgerCorrupt: expected link".into());
             };
             if l.atom_id != a.atom_id || l.project_lane != lane {
@@ -769,23 +791,55 @@ impl Store {
     pub(crate) fn locked<T>(&self, op: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let path = self.root.join("atoms.chain.jsonl");
         let index = self.root.join("index.sqlite");
-        let mut file = File::options()
-            .read(true)
+        let mut options = File::options();
+        // A dangling link is an existing index entry, never a fresh store.
+        let missing = match fs::symlink_metadata(&index) {
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e.into()),
+        };
+        options.read(true).create(missing);
+        #[cfg(windows)]
+        let mut file = ivm_windows_fs::open(options.write(true), &path)?;
+        #[cfg(unix)]
+        let mut file = options
             .append(true)
-            .create(!index.try_exists()?)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)?;
         file.lock()?;
+        // The Windows VFS does not enforce SQLITE_OPEN_NOFOLLOW. Pin both
+        // names before SQLite can recover a hot journal. Declaring the guards
+        // before db keeps them alive through connection close on every path.
+        #[cfg(windows)]
+        let _index_guard = ivm_windows_fs::pin_index(&index)?;
+        #[cfg(windows)]
+        let _journal_guard = ivm_windows_fs::pin_index(&self.root.join("index.sqlite-journal"))?;
         let mut db = Connection::open_with_flags(
             &index,
             rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        #[cfg(windows)]
+        {
+            // Setting journal_mode can itself trigger recovery in the old
+            // DELETE mode. Exclusive locking and a zero size limit finalize
+            // that journal in place. TRUNCATE then does so for new writes.
+            let lock: String = db.query_row("PRAGMA locking_mode=EXCLUSIVE", [], |r| r.get(0))?;
+            let limit: i64 = db.query_row("PRAGMA journal_size_limit=0", [], |r| r.get(0))?;
+            if lock != "exclusive" || limit != 0 {
+                return Err("could not configure pinned SQLite recovery".into());
+            }
+            let mode: String = db.query_row("PRAGMA journal_mode=TRUNCATE", [], |r| r.get(0))?;
+            if mode != "truncate" {
+                return Err("could not enable a pinned SQLite rollback journal".into());
+            }
+        }
         let m = file.metadata()?;
         if !db.table_exists(None, "anchor")? {
             let tx = db.transaction()?;
             schema(&tx)?;
             tx.commit()?;
+            #[cfg(unix)]
             File::open(&self.root)?.sync_all()?;
         }
         let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -829,7 +883,7 @@ impl Store {
         if anchor.seq > 0 {
             if m.len() < anchor.bytes
                 || (m.len() == anchor.bytes
-                    && (m.mtime(), m.mtime_nsec()) != (anchor.mtime, anchor.nanos))
+                    && timestamp(&m)? != (anchor.mtime, anchor.nanos))
             {
                 return Err("LedgerCorrupt: indexed chain changed".into());
             }
@@ -864,7 +918,7 @@ impl Store {
             tx.commit()?;
         }
         op(&mut Session {
-            file,
+            file: &mut file,
             db: &db,
             anchor,
         })
@@ -1085,9 +1139,9 @@ impl Store {
             let tx = expected.transaction()?;
             schema(&tx)?;
             let mut head = Anchor::load(&tx)?;
-            head.replay(&mut s.file, &tx)?;
+            head.replay(s.file, &tx)?;
             if head.seq > 0 {
-                head.save(&tx, &s.file)?;
+                head.save(&tx, s.file)?;
             }
             for table in [
                 "sqlite_schema",

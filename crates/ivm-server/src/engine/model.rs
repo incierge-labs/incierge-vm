@@ -348,6 +348,9 @@ pub struct VmRow {
     pub task: TaskId,
     pub agent: AgentId,
     pub state: VmState,
+    /// Captured at creation or fork. Later snapshots and rollbacks do not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_snapshot: Option<SnapshotId>,
     /// The current one, once there is any.
     pub execution: Option<ExecutionId>,
     /// That of the task when the VM was asked for, which says which attempt it belongs to as

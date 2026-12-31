@@ -59,7 +59,8 @@ pub fn checked_directory(path: &Path) -> io::Result<PathBuf> {
     open_directory(path).map(|(path, _)| path)
 }
 
-fn open_directory(path: &Path) -> io::Result<(PathBuf, OwnedFd)> {
+/// Open a directory component by component, retaining a handle for relative operations.
+pub fn open_directory(path: &Path) -> io::Result<(PathBuf, OwnedFd)> {
     let path = std::path::absolute(path)?;
     let mut resolved = PathBuf::from("/");
     let mut fd = openat(CWD, "/", READ_DIR, Mode::empty())?;

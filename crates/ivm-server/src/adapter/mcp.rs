@@ -205,6 +205,10 @@ impl McpAdapter {
 }
 
 impl ProtocolAdapter for McpAdapter {
+    fn reserved_workspace_names(&self) -> &'static [&'static str] {
+        &[".mcp.json"]
+    }
+
     fn protocol(&self) -> &'static str {
         "mcp"
     }

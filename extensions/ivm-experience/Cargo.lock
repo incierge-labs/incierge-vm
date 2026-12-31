@@ -215,6 +215,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 name = "ivm-experience"
 version = "0.1.0"
 dependencies = [
+ "ivm-windows-fs",
  "libc",
  "proptest",
  "regex",
@@ -225,6 +226,13 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "ivm-windows-fs"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

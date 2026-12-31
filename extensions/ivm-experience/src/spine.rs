@@ -14,7 +14,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, BufRead, BufReader},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -310,10 +309,7 @@ fn open(path: &Path) -> Result<File> {
     if name.starts_with("signing.") || name == "operator.token" {
         return Err("private ledger input".into());
     }
-    let f = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    let f = crate::workspace::open_regular(path)?;
     if !f.metadata()?.is_file() {
         return Err("expected a regular ledger file".into());
     }

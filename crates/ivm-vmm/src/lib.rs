@@ -77,7 +77,7 @@ pub use initramfs::Initramfs;
 pub use linux::{LINUX_RAM, LinuxEntry, LinuxGuest, LinuxImage};
 pub use memory::PAGE_SIZE;
 pub use os::{InvalidBoot, OsBoot, OsGuest};
-pub use schedule::{Sibling, run_siblings};
+pub use schedule::{MAX_VCPUS, Sibling, VcpuTopology, run_siblings};
 pub use sys::{CpuFeatures, Reg, SysReg};
 pub use tapped::Tapped;
 pub use usage::{Quota, Resource, Usage};

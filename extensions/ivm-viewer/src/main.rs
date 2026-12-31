@@ -16,6 +16,10 @@ ivm-viewer: see what happened in an ivm ledger, and what is yours to decide
       show LEDGER in a browser and follow it while it grows (default 127.0.0.1:7878)
   ivm-viewer snapshot-html LEDGER --out FILE
       write the same pages to one HTML file that needs no server
+  ivm-viewer replay-json LEDGER [--public-mask] [--socket SOCKET] [--out FILE]
+  ivm-viewer replay-html LEDGER [--public-mask] [--socket SOCKET] [--out FILE]
+      authenticate with ivm doctor and reconstruct flight history (default stdout)
+      --socket checks snapshot availability via read-only vm.diff at export
   ivm-viewer brief LEDGER  (alias query LEDGER now)
   ivm-viewer summary LEDGER
   ivm-viewer unified LEDGER [TASK]
@@ -79,9 +83,56 @@ fn is_part_of(store: &Store, out: &Path) -> bool {
         || real(out).is_some_and(|p| Some(p) == real(&store.ledger))
 }
 
+fn export(store: &Store, out: &str, data: &str) -> Result<(), String> {
+    if is_part_of(store, Path::new(out)) {
+        return Err("destination belongs to the ledger, which is never written to".into());
+    }
+    let mut file = std::fs::File::options();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(out)
+        .and_then(|mut f| f.write_all(data.as_bytes()))
+        .map_err(|e| format!("cannot write output: {e}"))
+}
+
+fn replay(html: bool, mut args: &[&str]) -> Result<(), String> {
+    let (mut ledger, mut out, mut socket, mut public) = (None, None, None, false);
+    while let [arg, rest @ ..] = args {
+        args = rest;
+        match *arg {
+            "--public-mask" if !public => public = true,
+            "--out" | "--socket" => {
+                let slot = if *arg == "--out" { &mut out } else { &mut socket };
+                let [value, rest @ ..] = args else {
+                    return Err("missing replay option value".into());
+                };
+                if value.starts_with('-') || slot.replace(*value).is_some() {
+                    return Err("invalid or duplicate replay option".into());
+                }
+                args = rest;
+            }
+            name if !name.starts_with('-') && ledger.is_none() => ledger = Some(name),
+            _ => return Err("invalid replay arguments. See --help".into()),
+        }
+    }
+    let name = ledger.ok_or("replay requires LEDGER")?;
+    let store = open(name).map_err(|_| "cannot open ledger or its control directory")?;
+    let data = ivm_viewer::replay::render(&store, html, public, socket)?;
+    match out {
+        Some(path) => export(&store, path, &data),
+        None => std::io::stdout()
+            .lock()
+            .write_all(data.as_bytes())
+            .map_err(|e| e.to_string()),
+    }
+}
+
 fn run(args: &[&str]) -> Result<(), String> {
     match args {
-        ["--help" | "-h" | "help"] => print!("{HELP}"),
+        ["--help" | "-h" | "help"] | ["replay-json" | "replay-html", "--help" | "-h"] => {
+            print!("{HELP}")
+        }
         ["--version" | "-V"] => println!("ivm-viewer {}", env!("CARGO_PKG_VERSION")),
         ["serve", ledger, rest @ ..] => {
             let bind = match rest {
@@ -96,21 +147,12 @@ fn run(args: &[&str]) -> Result<(), String> {
         }
         ["snapshot-html", ledger, "--out", out] | ["snapshot-html", "--out", out, ledger] => {
             let store = open(ledger)?;
-            if is_part_of(&store, Path::new(out)) {
-                return Err(format!(
-                    "{out} belongs to the ledger, which is never written to"
-                ));
-            }
             let html = render(&store, Mode::Snapshot);
-            let mut file = std::fs::File::options();
-            file.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
-            file.open(out)
-                .and_then(|mut f| f.write_all(html.as_bytes()))
-                .map_err(|e| format!("cannot write {out}: {e}"))?;
+            export(&store, out, &html)?;
             println!("Wrote {} bytes to {out}", html.len());
         }
+        ["replay-json", args @ ..] => replay(false, args)?,
+        ["replay-html", args @ ..] => replay(true, args)?,
         ["mcp" | "--mcp", ledger] => {
             ivm_viewer::protocol::mcp(open(ledger)?).map_err(|e| e.to_string())?
         }

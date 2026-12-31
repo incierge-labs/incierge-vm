@@ -25,6 +25,9 @@ pub mod client;
 pub mod dir_backend;
 pub mod egress_proxy;
 pub mod engine;
+#[cfg(test)]
+#[path = "../../ivm-oracle/tests/common/hardware.rs"]
+mod hardware;
 pub mod jobs;
 pub mod lifecycle;
 pub mod linux_backend;

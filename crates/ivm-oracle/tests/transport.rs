@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Compare the same IVMI state lookup over a Unix socket and HVF.
 mod common;
+#[path = "common/hardware.rs"]
+mod hardware;
 use common::*;
 use ivm_devices::{Bus, VirtioTap, VmRole, gate::StateView};
 use ivm_proto::{
@@ -14,6 +16,7 @@ const SAMPLES: u64 = 40;
 
 #[test]
 fn state_round_trip() {
+    hardware::require_hvf!();
     session(|stage, _, task, machine| {
         let mut worker = Worker::new(machine, task);
         let mut bus = Bus::new(

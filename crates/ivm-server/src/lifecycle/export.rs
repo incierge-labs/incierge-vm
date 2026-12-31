@@ -129,22 +129,41 @@ fn proof(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Check the encoding written by `CourtPolicy::specification`.
+pub(crate) fn check_specification(cas: &Cas, bytes: &[u8]) -> Result<()> {
+    let mut spec = Reader::new(bytes);
+    spec.take(3 * 32 + 8)?;
+    text(cas, spec.bytes(bytes.len())?)?;
+    text(cas, spec.bytes(bytes.len())?)?;
+    // CourtPolicy writes the optional gates after the last pin, or
+    // immediately after historical_failure for an unpinned workspace.
+    let mut have_artifact_path = false;
+    while !spec.clone().rest().is_empty() {
+        if spec.clone().u32()? == u32::MAX {
+            spec.u32()?;
+            let require_diff = spec.flag()?;
+            let min_tests = spec.u32()?;
+            if !require_diff && min_tests == 0 {
+                return Err("invalid Court gate trailer".into());
+            }
+            break;
+        }
+        text(cas, spec.bytes(bytes.len())?)?;
+        if have_artifact_path {
+            spec.digest()?;
+        }
+        have_artifact_path = true;
+    }
+    spec.finish()?;
+    Ok(())
+}
+
 // The binary formats with user-supplied fields are checked by role. In
 // particular the artifact in the Court request can differ from its scrubbed
 // representation in CAS. Do not accept arbitrary opaque binary objects.
 fn archive(cas: &Cas, bytes: &[u8]) -> Result<()> {
     let mut reader = Reader::new(bytes);
-    let mut spec = Reader::new(reader.bytes(bytes.len())?);
-    spec.take(3 * 32 + 8)?;
-    text(cas, spec.bytes(bytes.len())?)?;
-    text(cas, spec.bytes(bytes.len())?)?;
-    if !spec.clone().rest().is_empty() {
-        text(cas, spec.bytes(bytes.len())?)?;
-        while !spec.clone().rest().is_empty() {
-            text(cas, spec.bytes(bytes.len())?)?;
-            spec.digest()?;
-        }
-    }
+    check_specification(cas, reader.bytes(bytes.len())?)?;
     text(cas, reader.bytes(bytes.len())?)?;
     let mut request = Reader::new(reader.bytes(bytes.len())?);
     text(cas, request.bytes(128)?)?;

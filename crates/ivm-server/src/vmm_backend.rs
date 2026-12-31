@@ -332,6 +332,21 @@ impl SandboxBackend for VmmBackend {
         self.on_hardware(move |hw| Ok(live(&mut hw.vms, &vm)?.workspace.clone()))
     }
 
+    fn export_base(
+        &self,
+        vm: &VmId,
+        base: Option<&SnapshotId>,
+        dest: &Path,
+    ) -> Result<Option<PathBuf>, BackendError> {
+        let (vm, base, dest) = (vm.clone(), base.cloned(), dest.to_owned());
+        self.on_hardware(move |hw| {
+            state::check_export(&hw.files.root, &dest)?;
+            check_usable(&vm, live(&mut hw.vms, &vm)?)?;
+            base.map(|id| hw.files.store.verified_tree(&hw.snapshot_of(&id)?.tree))
+                .transpose()
+        })
+    }
+
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {
         let vm = vm.clone();
         self.on_hardware(move |hw| hw.snapshot(&vm))
@@ -1413,6 +1428,7 @@ fn pausing() -> (
 
 #[test]
 fn releasing_machine_checkpoints_removes_only_the_last_shared_tree() {
+    crate::hardware::require_hvf!();
     let (_turn, root, backend, vm, _) = pausing();
     let first = backend.snapshot(&vm).unwrap();
     let second = backend.snapshot(&vm).unwrap();
@@ -1444,6 +1460,7 @@ fn releasing_machine_checkpoints_removes_only_the_last_shared_tree() {
 
 #[test]
 fn a_command_whose_time_is_up_during_a_pause_has_timed_out() {
+    crate::hardware::require_hvf!();
     let (_turn, _root, backend, id, mut request) = pausing();
     // Control: with time left, a pause does not end the command.
     let receipt = backend.exec(&request).unwrap();
@@ -1481,6 +1498,7 @@ fn a_command_that_completes_too_late_has_timed_out() {
 
 #[test]
 fn a_command_whose_task_is_over_when_its_turn_comes_does_not_start() {
+    crate::hardware::require_hvf!();
     let (_turn, _root, backend, id, request) = pausing();
     // The kernel has logged its own boot as an execution, before any command.
     let booted = backend.tap_read(&id, 0).unwrap().len() as u64;
@@ -1524,6 +1542,7 @@ fn a_command_whose_task_is_over_when_its_turn_comes_does_not_start() {
 
 #[test]
 fn a_machine_is_only_put_back_once_its_execution_is_fenced() {
+    crate::hardware::require_hvf!();
     let (_turn, _root, backend, id, request) = pausing();
     let base = backend.snapshot(&id).unwrap();
     let spin = ExecRequest {
@@ -1559,6 +1578,7 @@ fn a_machine_is_only_put_back_once_its_execution_is_fenced() {
 
 #[test]
 fn devices_know_whom_their_machine_works_for() {
+    crate::hardware::require_hvf!();
     let (_turn, _root, backend, id, request) = pausing();
     let assignment = Assignment {
         task: TaskId::new("task-beta").unwrap(),
@@ -1632,6 +1652,7 @@ fn devices_know_whom_their_machine_works_for() {
 
 #[test]
 fn halt_during_checkpoint_prevents_guest_reentry() {
+    crate::hardware::require_hvf!();
     let (_turn, _root, backend, id, request) = pausing();
     assert_eq!(backend.exec(&request).unwrap().exit_code, Some(0));
     // Hold the real device callback until the host has issued its own kick.

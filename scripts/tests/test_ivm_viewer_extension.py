@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import evidence  # noqa: E402
 
 EXT = ROOT / "extensions/ivm-viewer"
-CORE = "b930993d239a4cc492d6a1eeb2afe0732f0e7e2e3126ed5a0f68517042324cfb"
+CORE = "ce43b7a432e9879066c17d2c5abfa3e4ea8b50d2902da3c612401df8ea884517"
 
 
 class ViewerContract(unittest.TestCase):

@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const HOST: Option<&str> = Some("127.0.0.1:7878");
 
+#[cfg(unix)]
+#[path = "replay/cli.rs"]
+mod replay;
+
 struct Ledger {
     folder: PathBuf,
     store: Store,
@@ -177,6 +181,7 @@ fn pruning_excuses_only_what_was_recorded_before_it() {
     assert_eq!(l.healths(), [Health::Pruned(at), Health::Missing]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_is_not_a_body() {
     let mut l = Ledger::new("links");
@@ -283,6 +288,25 @@ fn what_agents_wrote_stays_text() {
     let page = render(&l.store, Mode::Live);
     assert!(!page.contains("<script>alert") && !page.contains("<img src=x"));
     assert!(page.contains("&lt;script&gt;alert(1)"));
+}
+
+#[test]
+fn live_and_snapshot_policies_allow_the_rendered_inline_assets() {
+    use ivm_viewer::page::{base64_sha256, policy};
+
+    let ledger = Ledger::new("inline assets");
+    for mode in [Mode::Live, Mode::Snapshot] {
+        let html = render(&ledger.store, mode).replace("\r\n", "\n").replace('\r', "\n");
+        let csp = policy(mode == Mode::Live);
+        assert!(html.contains(&format!("content=\"{csp}\"")));
+        for tag in ["style", "script"] {
+            let (_, rest) = html.split_once(&format!("<{tag}>")).unwrap();
+            let (body, _) = rest.split_once(&format!("</{tag}>")).unwrap();
+            assert!(!body.is_empty());
+            let hash = base64_sha256(body);
+            assert!(csp.contains(&format!("{tag}-src 'sha256-{hash}'")));
+        }
+    }
 }
 
 #[test]
@@ -541,11 +565,14 @@ fn no_private_fallback_or_unverified_preview() {
     fs::write(private.join("secret.txt"), b"changed").unwrap();
     assert_eq!(l.store.fingerprint(), before);
     let dir = l.store.cas();
-    fs::remove_dir(&dir).unwrap();
-    std::os::unix::fs::symlink(&private, &dir).unwrap();
-    assert_eq!(query(&l, "verify", &[])["references"]["unreadable"], 2);
-    fs::remove_file(&dir).unwrap();
-    fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&private, &dir).unwrap();
+        assert_eq!(query(&l, "verify", &[])["references"]["unreadable"], 2);
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+    }
     fs::write(dir.join(&digest), b"CORRUPTION_CANARY").unwrap();
     for reply in [
         render(&l.store, Mode::Snapshot),
@@ -834,6 +861,16 @@ fn mcp_requests_match_cli_and_ignore_notifications() {
     assert_eq!(tool_content(&rows[3])["text"], "body");
     assert_eq!(rows[4]["error"]["code"], -32602);
     assert_eq!(rows[4]["error"]["message"], "unknown tool");
+}
+
+#[test]
+fn replay_help_needs_no_ledger_or_doctor() {
+    for command in ["replay-json", "replay-html"] {
+        let output = Command::new(BIN).args([command, "--help"]).output().unwrap();
+        assert!(output.status.success());
+        let usage = format!("ivm-viewer {command} LEDGER");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(&usage));
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -150,6 +151,18 @@ class ReleaseSync(unittest.TestCase):
         del files["state/cvp/claude.json"]
         with self.assertRaisesRegex(ValueError, "public file manifest"):
             sync.validate(sync.ROOT, data, self.names)
+
+    def test_readme_links_resolve_in_the_public_tree(self):
+        def missing(text):
+            targets = re.findall(r"\]\((?!https?://)([^)#\s]+)", text)
+            self.assertTrue(targets)
+            files = self.manifest["public"]["files"]
+            return [t for t in targets
+                    if t not in files and not any(n.startswith(t.rstrip("/") + "/") for n in files)]
+
+        readme = (sync.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(missing(readme), [])
+        self.assertEqual(missing(f"{readme}[private]({sync.MANIFEST})"), [sync.MANIFEST])
 
     def test_partial_private_inputs_require_private_checks(self):
         with tempfile.TemporaryDirectory() as directory:

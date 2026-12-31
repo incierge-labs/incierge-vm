@@ -1,48 +1,56 @@
 # incierge-vm
 
-## 1. What is `incierge-vm`?
+[![CI on Linux, Windows and macOS](https://github.com/incierge-labs/incierge-vm/actions/workflows/ci.yml/badge.svg)](https://github.com/incierge-labs/incierge-vm/actions/workflows/ci.yml)
+[![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Hardware-isolated microVMs on Apple Silicon that fork in microseconds, roll back broken agent edits instantly, and keep verified records of *why* the agent failed.**
+## 1. What is incierge-vm?
 
----
+**incierge-vm runs AI coding agents in Apple Silicon microVMs, rolls back failed edits, and keeps a signed record of what went wrong and what it cost.**
 
 ## 2. See it in action
 
-**What survives when an AI agent rolls back?** Run a real hardware VM session on Apple Silicon with two scripted workers and an independent Court.
+> **Demo Video**: *Coming Soon — "What survives when an AI agent rolls back?"* (Run it locally right now in one command below.)
+
+**Apple Silicon hardware demo** · Zero API keys, no Linux image. From the repo root, run one command after [setup](#4-quick-start-60-seconds-on-apple-silicon-zero-api-keys).
 
 ```sh
 python3 -B scripts/demo_rollback_survives.py
 ```
 
-Open the printed `rollback_demo.html` offline. Compare the rejected edit with the committed fix, follow the handoff and inspect the charges that survived the rewind. The [standalone ivm Viewer](extensions/ivm-viewer/README.md) reads the same ledger from a browser, the command line or an MCP client. No model account or Linux image is needed.
+In a Mac terminal, the demo opens `rollback_demo.html` offline and prints its path. Compare the first agent’s rejected edit with the second agent’s fix and see which charges survived rollback.
 
----
+**Try the portable tools on Linux, Windows, or macOS**
+
+[Download the tools](packaging/pypi/README.md) to inspect a ledger with `ivm-viewer`, find past failures with `ivm-experience`, or build an [offline walkthrough with `ivm-stage`](extensions/ivm-stage/README.md). For an MCP client, import the `.mcpb` bundle and select a ledger.
+
+```sh
+ivm-viewer replay-json --help
+```
 
 ## 3. What happens when an agent fails? (Asymmetric Rollback)
 
-Ordinary VM snapshots and `git reset --hard` suffer from amnesia: rolling back erases failure context (so the agent repeats the same mistake) or hides spent budget. `incierge-vm` enforces **asymmetric rollback**:
+When a test fails, `vm.rollback` restores the checkpoint. The host keeps the evidence so the next agent can learn from the failed attempt.
 
-| State | On `vm.rollback` (`~31.7 µs` M5 Max / `~49.5 µs` M1) | Why it matters |
+| State | After rollback | Why it matters |
 | :--- | :--- | :--- |
-| **Broken code, files & dirty guest RAM** | **Rewound** to clean checkpoint | Zero leftover corruption in workspace or memory |
-| **Spent micro-USD budget & revoked grants** | **Retained** in host `WagLedger` | An agent cannot "un-spend" budget by rolling back |
-| **Failure diff, logs & Court verdict** | **Retained** in `CAS` + signed `Spine` | Sealed as an `ExperienceAtom` so the next branch does not repeat the bug |
-
----
+| Workspace files and guest RAM | Restored to the checkpoint | The next attempt starts from the saved state. |
+| Spending and revoked grants | Retained in the host `WagLedger` | Rewinding a VM cannot refund a charge or restore a revoked grant. |
+| Failure diff, logs and Court verdict | Retained in the content store and signed ledger | The next agent can inspect the rejected change before trying a fix. |
 
 ## 4. Quick Start (60 seconds on Apple Silicon, zero API keys)
 
-Requires **Apple Silicon macOS 14.0+**, Xcode Command Line Tools (`codesign`), and Rust (`1.89+`). No Docker, no root, no cloud account.
+Use **Apple Silicon with macOS 14+**, Xcode Command Line Tools, and Rust 1.89+ via rustup. The server build needs the freestanding guest target. The first build can take longer than a minute.
 
 ```sh
 git clone https://github.com/incierge-labs/incierge-vm.git && cd incierge-vm
+rustup target add aarch64-unknown-none
 cargo build --release -p ivm-server && codesign -fs - --entitlements entitlements.plist target/release/ivm
 ./target/release/ivm env-check
 ```
 
-For the [rollback demo](#2-see-it-in-action), use Python 3.10+ and install the freestanding guest target with `rustup target add aarch64-unknown-none` when building from source. The script locates installed binaries or builds them under a temporary directory. Pass `--out-dir DIR` to keep the ledger and HTML in a directory of your choice.
+The [rollback demo](#2-see-it-in-action) also needs Python 3.10+. It builds missing binaries in a temporary directory. Pass `--out-dir DIR` to choose where it saves the ledger and HTML.
 
-Want to boot a full ARM64 **Linux `6.1.155` developer guest** (`git`, `python3`, `pytest`, `rustc`, `cargo`, APFS CoW rootfs) or inspect every RPC method?
+To inspect the RPC schema or prepare the optional [ARM64 Linux developer guest](docs/LINUX_DEVELOPER_GUEST.md), run the corresponding command below.
 
 ```sh
 ./target/release/ivm --schema | head -n 30
@@ -53,11 +61,13 @@ bash scripts/fetch_linux.sh && python3 -B scripts/fetch_dev_rootfs.py --profile 
 
 ## 5. Research & Reproducible Evidence
 
-- **Research & Technical Notes**: [`https://incierge.jp/incierge-vm/`](https://incierge.jp/incierge-vm/) — Experimental measurements, clean-room cross-silicon reproducibility (`Apple M1` -> `Apple M5 Max`), and controlled multi-runner trials.
-- **1-Command Cryptographic Source Identity**: Verify that your checkout matches the exact audited product source digest (`source_sha256`) pinned in [`state/fuzz_report.json`](state/fuzz_report.json) and [`state/cvp/`](state/cvp/):
+- [Research and technical notes](https://incierge.jp/incierge-vm/) cover Apple Silicon measurements and multi-runner trials.
+- **Source identity.** This command prints the SHA-256 digest of the checkout’s product source. It performs no comparison. The [fuzz report](state/fuzz_report.json) and [CVP reviews](state/cvp/) cover an earlier revision, which each records as `source_sha256`. Compare the full digests before applying their findings to a checkout.
+
   ```sh
   python3 -B scripts/evidence.py
   ```
+
 - **Full Hardware Verification Gate** (optional, ~18–25 min on M1; zero external API cost):
   - Prerequisites: Python `3.10+` as `python3`, foreground shell QoS (never `taskpolicy -b`), `rustup target add aarch64-unknown-none aarch64-unknown-linux-musl`, and nightly Rust with `cargo-fuzz`, `llvm-tools-preview`, and `miri` (plus `kani-verifier`, `cargo-mutants`, and `IVM_TLA2TOOLS_JAR` on `Apple M5 Max` / `--freeze`).
   ```sh
@@ -74,6 +84,66 @@ Canonical specifications:
 - [`docs/FOUNDATION_MODELS.md`](docs/FOUNDATION_MODELS.md) — 10 Common Foundation Models, Management-VM `incierge` containment, 3-tier airgap topology, and ARM64 hardware abstraction
 - [`docs/SYSTEMS_ENGINEERING.md`](docs/SYSTEMS_ENGINEERING.md) — V-Model RTM, STPA UCA containment, protocol-neutral Intent ABI (MCP/A2A adapters), Hardware-Backed Oracles, CVP defensive verification, and the 5-Contract Core Evolvability model
 - [`docs/LINUX_DEVELOPER_GUEST.md`](docs/LINUX_DEVELOPER_GUEST.md) — `System C` ARM64 Linux `6.1.155` developer guest, orthogonal 4-mode reuse (`clean-room`, `resume`, `fork`, `experience-reuse`), and cross-agent session handoff
+
+### Workspace handoff
+
+Use `ivm export-workspace SOCKET VM DEST` to export a live VM’s files on the daemon host. Use `ivm quarantine-diff MANIFEST` to review a supplied manifest separately.
+
+```sh
+ivm export-workspace ./ivm.sock worker ./candidate --require src/lib.rs
+ivm quarantine-diff changes.json
+```
+
+Choose an absent or empty directory for `DEST`. The owner authenticates with the same `IVM_AGENT` and `IVM_AGENT_TOKEN` as `ivm call`. Operators can use `ivm operator` with `vm.export_workspace` and an absolute `dest`. All three commands use the exit codes below for export.
+
+Review compares the workspace with its creation or fork snapshot. Use `--base SNAPSHOT` to select another authorized checkpoint. If both are empty, the export publishes an empty directory. Repeat `--require PATH` for each required regular file.
+
+The daemon stages eligible regular files in a private sibling directory. It reopens the files and compares the complete path list, byte counts and SHA-256 hashes. Only then does it report `transport_verified: true`. A successful export publishes the directory in one atomic rename. A refusal discards it. Always check `accepted` before using the result.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `ok` with the file hashes, tree hash and `quarantine_reviewed` flag |
+| 1 | Invalid input or destination, authorization, RPC or I/O error, or a workspace over 64 MiB or 100,000 entries |
+| 2 | `missing_required_files` lists missing paths in `missing_required` |
+| 3 | `quarantine_rejected` leaves the destination untouched |
+
+The report for exit 3 does not name the file. Check the workspace and the base snapshot for these causes.
+
+| Cause | With `--unreviewed` |
+| --- | --- |
+| `.git`, `.gitmodules`, `.mcp.json`, `.vscode`, `.claude`, `.cursor`, `.gemini`, `.cargo/config*` or `rust-toolchain*` at any depth | Still rejected. Remove it in the VM first. |
+| A link, special file or ambiguous name | Still rejected |
+| A file that is not UTF-8, such as a PNG or `.pyc`, even if unchanged | Exported |
+| Either version of a changed file exceeds the 256 KiB default review limit | Exported |
+| Either version of a changed file nests source more than 64 levels deep, or has over 8,192 operators and keywords in one statement or list | Exported |
+| A source change that [needs a signed review or is refused](#quarantine-diff) | Exported |
+
+Use `--unreviewed` only for an isolated verifier. It skips the source review and its comparison with the base snapshot. For signed review, use `--class-c RECEIPT KEYS` instead. The reviewer signs the compact UTF-8 JSON array ordered by path, with fields `path`, `before`, `after` in that order, omitting absent sides and including unchanged files.
+
+#### `quarantine-diff`
+
+Run `ivm quarantine-diff MANIFEST` from a trusted directory before applying a guest export. A trusted exporter must supply the complete changes against the known base. Each entry contains a relative path and the full UTF-8 contents on each side. Omit an absent side for creation or deletion.
+
+```json
+[
+  {"path":"src/lib.rs","before":{"file":"fn value() -> u8 { 1 }"},"after":{"file":"fn value() -> u8 { 2 }"}},
+  {"path":"docs/example","after":{"symlink":"../src/lib.rs"}}
+]
+```
+
+Use precomposed names such as `café.rs`. To avoid equivalent names on APFS, the gate rejects decomposed spellings and characters that can reorder or complete a composition, including some combining marks in otherwise normalized names.
+
+Include each link's regular target in the manifest, even when unchanged. Require a successful exit and `accepted: true`. Apply only the bytes identified by `manifest_sha256` to a clean copy of the same base without following links. The command reviews the manifest and leaves the workspace unchanged.
+
+Test removals (including disabling Cargo test discovery, target tests or the test harness), external module removals, and build script additions or edits require `ivm quarantine-diff MANIFEST CLASS_C_JSON TRUSTED_KEYS`. The reviewer signs the exact manifest and isolation tier with `ClassCReceipt::issue`. Supply the reviewer's binary `PublicKeys::encode()` from host policy. The CLI requires at least `LinuxHvVm`.
+
+The test inventory includes `cfg_attr` test declarations and complete Rust items in files with other extensions. A receipt cannot authorize restricted paths or new test exclusions, including any new `cfg` condition on an existing test other than `cfg(test)`. A new `cfg(not(...))` on an existing external module also fails review because its unchanged source may be absent from the manifest.
+
+Build script review also covers `build*.rs` files outside `src` and `tests`, Rust files that print Cargo directives, and changes to a `Cargo.toml` that sets `build`. The command cannot identify other files that a build script includes. The exporter must reject changes to those files.
+
+Supply the manifest, receipt and reviewer keys as regular files. The CLI refuses a symlink at the final component of each input path and limits each file to 4 MiB. With `IVM_UNATTENDED=1`, the directory backend refuses startup before creating state or opening a socket.
+
+On Apple silicon, `python3 scripts/verify_handoff.py` signs and runs the protocol unit tests, the full oracle suite and the handoff integration tests serially. It checks the embedded hypervisor entitlement and matches the results against each binary's test list and the named controls in `verify_gate.sh`. When Cargo launches an oracle hardware test without that entitlement, the test signs a private APFS clone with the project entitlements and runs the exact case there. The shared Cargo artifact stays unchanged. A missing result or a failed child fails the parent test.
 
 ### Flight Recorder, CAS & Recovery
 
@@ -103,8 +173,8 @@ On startup the daemon rebuilds a missing SQLite index from verified Cold history
 | Level | Scope | Primary Languages | Core Primitives |
 | :--- | :--- | :--- | :--- |
 | **Lv.1** | Agentic Server & Daemon (`ivm-server`) | Rust | Persistent control plane, lifecycle API (`fork`, `exec`, `tap`, `diff`, `destroy`), WAG budget/capability enforcement |
-| **Lv.2** | Dynamic VM Driver (`ivm-driver`) | Rust / Swift | Apple `Virtualization.framework` + APFS `clonefile()` CoW snapshots (macOS) / Firecracker & QEMU driver (Linux) |
-| **Lv.3** | Custom Agent VMM (`ivm-vmm`) | Rust | Direct `Hypervisor.framework` (macOS ARM64) & `/dev/kvm` (Linux) hypervisor control, CoW guest physical memory branching, deterministic vCPU snapshot/rewind |
+| **Lv.2** | Dynamic VM Driver (`ivm-driver`) | Rust / Swift | Apple `Virtualization.framework` + APFS `clonefile()` CoW snapshots on macOS Apple Silicon, with a trait boundary for future Linux drivers |
+| **Lv.3** | Custom Agent VMM (`ivm-vmm`) | Rust | Direct `Hypervisor.framework` hypervisor control on macOS ARM64, CoW guest physical memory branching, deterministic vCPU snapshot/rewind, with a `HypervisorBackend` trait seam for planned Linux `/dev/kvm` support |
 | **Lv.4** | Agent-Native Virtual Devices (`ivm-devices`) | Rust | Custom Virtio / Hypercall devices: **Secretless Guest** (`virtio-wag` host-mediated credential & micro-USD gate), **Zero-Bypass Tap** (`virtio-tap` host-side execution/file ring), content-addressed workspace diff |
 | **Lv.5** | Custom Guest Init & Kernel (`ivm-guest-init`, `ivm-guest-kernel`) | Rust (`#![no_std]`) / Assembly | **Lv.5-A**: Freestanding Linux guest + Rust `PID 1` supervisor (POSIX/Python/Git/Cargo compatibility). **Lv.5-B**: Custom `#![no_std]` ARM64 Guest OS (`< 1 ms` boot to ready) directly wired to Lv.4 governance devices |
 

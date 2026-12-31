@@ -79,6 +79,11 @@ pub trait ProtocolAdapter: Send + Sync {
     /// The name that messages are marked with.
     fn protocol(&self) -> &'static str;
 
+    /// Workspace components interpreted as configuration by this protocol.
+    fn reserved_workspace_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// `token` is what the transport has authenticated a push message with.
     fn ingress(&self, message: &Value, token: Option<&str>) -> Ingress;
 
@@ -89,6 +94,14 @@ pub trait ProtocolAdapter: Send + Sync {
 /// All protocols that the host speaks.
 pub fn adapters() -> Vec<Arc<dyn ProtocolAdapter>> {
     vec![Arc::new(mcp::McpAdapter), Arc::new(a2a::A2aAdapter)]
+}
+
+/// Configuration names reserved by all built-in adapters.
+pub fn reserved_workspace_names() -> Vec<&'static str> {
+    adapters()
+        .into_iter()
+        .flat_map(|adapter| adapter.reserved_workspace_names().iter().copied())
+        .collect()
 }
 
 fn reply(message: &Value, result: Value) -> Value {

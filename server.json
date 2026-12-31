@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.incierge-labs/incierge-vm",
+  "title": "incierge-vm Ledger Viewer & Experience Server",
+  "description": "Read-only stdio MCP for signed incierge-vm ledgers, rollback diffs, budgets and failure causes.",
+  "version": "0.2.0",
+  "websiteUrl": "https://incierge.jp/incierge-vm/",
+  "repository": {
+    "url": "https://github.com/incierge-labs/incierge-vm",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "incierge-vm",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        {"type": "positional", "value": "viewer"},
+        {"type": "positional", "value": "mcp"},
+        {
+          "type": "positional",
+          "valueHint": "ledger",
+          "description": "Path to the ledger beside its .control directory.",
+          "isRequired": true,
+          "format": "filepath"
+        }
+      ],
+      "transport": {"type": "stdio"}
+    }
+  ]
+}

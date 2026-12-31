@@ -144,6 +144,19 @@ pub trait SandboxBackend: Send + Sync {
         self.workspace_root(vm)
     }
 
+    /// Under the VM lock, check workspace consistency and destination separation.
+    /// Return the verified, read-only snapshot tree when review needs one.
+    fn export_base(
+        &self,
+        _vm: &VmId,
+        _base: Option<&SnapshotId>,
+        _dest: &std::path::Path,
+    ) -> Result<Option<std::path::PathBuf>, BackendError> {
+        Err(BackendError::InvalidRequest(
+            "workspace export unavailable".into(),
+        ))
+    }
+
     /// Capture the current state of `vm` as an immutable snapshot.
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError>;
 
@@ -252,6 +265,15 @@ impl<T: SandboxBackend + ?Sized> SandboxBackend for Arc<T> {
 
     fn edit_workspace(&self, vm: &VmId) -> Result<std::path::PathBuf, BackendError> {
         (**self).edit_workspace(vm)
+    }
+
+    fn export_base(
+        &self,
+        vm: &VmId,
+        base: Option<&SnapshotId>,
+        dest: &std::path::Path,
+    ) -> Result<Option<std::path::PathBuf>, BackendError> {
+        (**self).export_base(vm, base, dest)
     }
 
     fn snapshot(&self, vm: &VmId) -> Result<SnapshotId, BackendError> {

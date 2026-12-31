@@ -466,6 +466,14 @@ impl Service {
                 let events = engine.tap_read(caller, &p.vm, p.from_seq);
                 encode(events.map_err(|e| explained(e, &p.vm, None, None))?)
             }
+            "vm.export_workspace" => {
+                let p: rpc::ExportWorkspaceParams = parse(params)?;
+                encode(engine.export_workspace_with_reserved(
+                    caller,
+                    &p,
+                    &crate::adapter::reserved_workspace_names(),
+                )?)
+            }
             "vm.diff" => {
                 let p: rpc::DiffParams = parse(params)?;
                 let changes = engine.diff(caller, &p.vm, &p.base);
